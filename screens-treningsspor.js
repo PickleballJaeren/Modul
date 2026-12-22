@@ -277,9 +277,9 @@ window.gaTilBanefordeling = function () {
   naviger('treningsspor-baner');
 };
 
-/** Så mange baner som trengs for to spillere per bane, innenfor maks. */
+/** To spillere per bane, innenfor maks. Ved oddetall får nederste bane tre. */
 function standardBaner(spor) {
-  return Math.min(Math.ceil(spor.deltakerIder.length / 2), ANTALL_BANER_MAKS);
+  return Math.min(Math.max(1, Math.floor(spor.deltakerIder.length / 2)), ANTALL_BANER_MAKS);
 }
 
 function lesAntallBaner(spor) {

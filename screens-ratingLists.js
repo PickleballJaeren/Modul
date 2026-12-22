@@ -449,7 +449,7 @@ window.apneSpillerprofil = async function (spillerId) {
       ? okter.map(({ okt, rad }, i) => {
           const dato = okt.dato?.toDate ? okt.dato.toDate() : new Date();
           const datoTekst = dato.toLocaleDateString('no-NO', { day: 'numeric', month: 'long' });
-          const antallBaner = Math.ceil((okt.resultatPerSpiller?.length ?? 2) / 2);
+          const antallBaner = Math.max(1, ...(okt.resultatPerSpiller ?? []).map(r => r.sluttBane ?? 1)); // nederste bane i bruk
           const delta = rad.delta ?? 0;
           const deltaKlasse = delta > 0 ? 'beveg-opp' : delta < 0 ? 'beveg-ned' : 'beveg-lik';
           return `

@@ -1,11 +1,12 @@
 // ════════════════════════════════════════════════════════
 // courtAssignment.js — ICourtAssignmentStrategy-implementasjon
 //
-// Komprimert stige: med N deltakere brukes baner 1 til ceil(N/2), aldri
+// Komprimert stige: med N deltakere brukes baner 1 til floor(N/2), aldri
 // mer enn ANTALL_BANER_MAKS. Spillerne sorteres synkende etter gjeldende
 // rating i den ratingkategorien konkurransen tilhører, og fordeles to
-// og to. Er det færre baner enn det trengs, fordeles ALLE spillerne så
-// jevnt som mulig (3-4 på noen baner, som da rullerer) -- ingen faller ut
+// og to. Ved oddetall får NEDERSTE bane tre spillere, slik at ingen står
+// alene på en bane. Er det færre baner enn det trengs, fordeles ALLE spillerne så
+// jevnt som mulig, og de nederste banene får de ekstra (de rullerer) -- ingen faller ut
 // av banelisten. Rekkefølgen INNAD på en bane har ingen betydning for rating-
 // beregningen (se pairwiseAverageElo.js), så den er ikke definert her.
 //
@@ -20,14 +21,14 @@ import { ANTALL_BANER_MAKS } from './domain-constants.js';
 export function genererBaner(spillereMedRating, antallBanerMaks = ANTALL_BANER_MAKS) {
   const sortert = [...spillereMedRating].sort((a, b) => b.rating - a.rating);
   const maks = Math.max(1, Math.floor(antallBanerMaks) || 1);
-  const antallBaner = Math.min(Math.ceil(sortert.length / 2), maks);
+  const antallBaner = Math.min(Math.max(1, Math.floor(sortert.length / 2)), maks);
   const minstPerBane = Math.floor(sortert.length / antallBaner);
   const antallMedEkstra = sortert.length % antallBaner;
 
   const baner = [];
   let neste = 0;
   for (let i = 0; i < antallBaner; i++) {
-    const antall = minstPerBane + (i < antallMedEkstra ? 1 : 0);
+    const antall = minstPerBane + (i >= antallBaner - antallMedEkstra ? 1 : 0);
     const par = sortert.slice(neste, neste + antall);
     neste += antall;
     baner.push({
