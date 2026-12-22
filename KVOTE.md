@@ -21,7 +21,7 @@ Nytt: `leaderboards/{klubbId}_{fane}` — ett ferdig-sortert, kappet
 skriveoperasjonene som allerede oppdaterer `playerCategoryRatings`/
 `playerAllround`:
 - `domain-repository-firestoreRatingRepository.js` sin
-  `lagreOktResultat()` (etter fullført økt) og `lagreAllroundFlere()`.
+  `lagreOktResultater()` (etter fullført økt) og `lagreAllroundFlere()`.
 - `screens-ratingLists.js` sin `lagreRedigertRating()` (manuell
   admin-redigering) og `slettSpillerData()` (fjerner spilleren fra
   leaderboardet ved sletting).
@@ -39,7 +39,7 @@ kopi.
 spilleres rad kan ALDRI oppdateres med separate "les gjeldende, skriv
 ny"-kall mot samme leaderboard-dokument (parallelt eller i samme
 batch) — den siste skrivingen vinner og de andre forsvinner sporløst.
-Bruk alltid bulk-varianten (`oppdaterLeaderboardRader()`, flertall)
+Bruk alltid (`slaSammenRader()` i en transaksjon)
 som slår sammen alle endringene i minnet FØR én eneste lesing+skriving.
 Se kommentaren i `leaderboardRepository.js` for detaljer.
 
@@ -54,7 +54,7 @@ klubb helt uten filter:
   `where('spillerIder','array-contains', spillerId)` mot klubbens
   subcollection i stedet for å lese opptil 200 økter og lete etter
   treff i klienten. `spillerIder` er et denormalisert felt lagt til på
-  hvert øktdokument spesifikt for dette (se `lagreOktResultat()`).
+  hvert øktdokument spesifikt for dette (se `lagreOktResultater()`).
 - Admin-sletting av arkiv (`slettArkivForKlubb()`) er nå triviell —
   slett subcollection-en direkte, ingen filtrering nødvendig.
 
@@ -62,8 +62,8 @@ klubb helt uten filter:
 `_ratingCache`/`_arkivCache` speiles nå til `sessionStorage` (med
 samme TTL-logikk som før), slik at de overlever en sideoppdatering —
 viktig på en PWA som ofte "drepes" og lastes på nytt på mobil. TTL
-økt fra 5 til hhv. 20/15 minutter siden aktiv invalidering (kalt rett
-etter enhver skriving) uansett holder dataen fersk for de som faktisk
+økt fra 5 til hhv. 20/15 minutter siden aktiv invalidering
+(`tomAlleCacher()` når en økt fullføres, på alle enheter som har appen åpen) uansett holder dataen fersk for de som faktisk
 gjør endringer.
 
 ### 4. `firestore.rules`

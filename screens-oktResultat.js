@@ -16,7 +16,11 @@ import { hentSpillerNavn } from './screens-registerPlayers.js';
 import { bevegelseBadge } from './screens-registerFinish.js';
 import { hentSpillerKart, slettAktivOktFraSky } from './state.js';
 
+let vistOktId = null; // økten som vises -- "Ferdig" skal kun rydde bort DENNE
+
 export async function visOktResultat(resultat) {
+  vistOktId = resultat.oktId ?? null;
+
   // Sikrer spillernavn selv om vi kom hit som tilskuer uten å ha vært
   // innom deltaker-skjermen der navnecachen normalt fylles (billig/
   // øyeblikkelig når den allerede er lastet, som for admin sin vanlige flyt).
@@ -59,7 +63,7 @@ export async function visOktResultat(resultat) {
  * trykker. Trygt å kalle flere ganger / fra flere enheter.
  */
 export function lukkOktResultat() {
-  slettAktivOktFraSky().catch(e => console.error('[oktResultat] Kunne ikke rydde bort delt økt:', e));
+  slettAktivOktFraSky(vistOktId).catch(e => console.error('[oktResultat] Kunne ikke rydde bort delt økt:', e));
   naviger('hjem');
 }
 window.lukkOktResultat = lukkOktResultat;

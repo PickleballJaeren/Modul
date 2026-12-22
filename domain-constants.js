@@ -6,6 +6,7 @@
 export const STARTRATING = 1000;
 export const PROVISIONAL_TRENINGER = 5; // antall treninger for status = etablert
 export const ANTALL_BANER_MAKS = 14;
+export const MIN_KATEGORIER_ALLROUND = 3; // færre kategorier enn dette gir ingen allround-verdi
 
 export const K_PROVISIONAL = 40;
 export const K_ETABLERT = 20;

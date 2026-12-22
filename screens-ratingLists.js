@@ -9,10 +9,11 @@ import {
   oktSamling,
 } from './firebase.js';
 import { lagBatchHjelper } from './batch-helpers.js';
-import { escHtml, naviger, visMelding } from './ui.js';
+import { escHtml, jsArg, naviger, visMelding } from './ui.js';
 import { hentSpillerKart, hentRatingService, hentAktivKlubbId } from './state.js';
 import { getErAdmin } from './admin.js';
-import { ALLE_KATEGORIER, ALLE_KONKURRANSER, RATINGKATEGORI_NAVN, STARTRATING, KONKURRANSE_NAVN } from './domain-constants.js';
+import { ALLE_KATEGORIER, ALLE_KONKURRANSER, RATINGKATEGORI_NAVN, STARTRATING, KONKURRANSE_NAVN, MIN_KATEGORIER_ALLROUND } from './domain-constants.js';
+import { beregnAllround } from './domain-rating-allroundCalculator.js';
 import {
   hentLeaderboard, oppdaterLeaderboardRad, fjernFraLeaderboard,
 } from './domain-repository-leaderboardRepository.js';
@@ -146,7 +147,10 @@ async function tegnListe(tvingOppdatering = false) {
   // filtreringsmekanismen slik det var med full samlings-lesing.
   let rader;
   try {
-    const leaderboardRader = await hentLeaderboard(hentAktivKlubbId(), aktivFane);
+    const klubbId = hentAktivKlubbId();
+    const leaderboardRader = aktivFane === 'allround'
+      ? await hentRatingService().hentAllroundListe(klubbId, [...spillerKart.keys()])
+      : await hentLeaderboard(klubbId, aktivFane);
     rader = leaderboardRader.filter(r => spillerKart.has(r.spillerId));
   } catch (e) {
     console.error('[ratingLists] Kunne ikke hente liste:', e);
@@ -161,7 +165,9 @@ async function tegnListe(tvingOppdatering = false) {
 /** Selve HTML-opptegningen -- skilt ut fra tegnListe() slik at et cache-treff kan tegne uten nettverkskall. */
 function tegnRader(listeContainer, rader, spillerKart) {
   if (rader.length === 0) {
-    listeContainer.innerHTML = '<div class="tom-tilstand-liten">Ingen ratinger registrert ennå</div>';
+    listeContainer.innerHTML = `<div class="tom-tilstand-liten">${aktivFane === 'allround'
+      ? `Ingen har spilt ${MIN_KATEGORIER_ALLROUND} kategorier ennå`
+      : 'Ingen ratinger registrert ennå'}</div>`;
     return;
   }
 
@@ -169,11 +175,13 @@ function tegnRader(listeContainer, rader, spillerKart) {
   listeContainer.innerHTML = rader.map((r, i) => `
     <div class="rating-rad">
       <span class="rating-plass">${i + 1}</span>
-      <span class="rating-navn" style="cursor:pointer" onclick="window.apneSpillerprofil('${r.spillerId}')">${escHtml(spillerKart.get(r.spillerId) ?? r.spillerId)}</span>
-      <span class="rating-verdi"${erAdmin && aktivFane !== 'allround' ? ` style="cursor:pointer" onclick="window.redigerRating('${r.spillerId}','${aktivFane}',${r.verdi})" title="Trykk for å redigere"` : ''}>${r.verdi}</span>
-      ${erAdmin ? `<button class="rating-slett-btn" onclick="window.slettSpillerBekreft('${r.spillerId}')" title="Slett spiller" aria-label="Slett spiller">🗑</button>` : ''}
+      <span class="rating-navn" style="cursor:pointer" onclick="window.apneSpillerprofil(${jsArg(r.spillerId)})">${escHtml(spillerKart.get(r.spillerId) ?? r.spillerId)}</span>
+      <span class="rating-verdi"${erAdmin && aktivFane !== 'allround' ? ` style="cursor:pointer" onclick="window.redigerRating(${jsArg(r.spillerId)},${jsArg(aktivFane)},${r.verdi})" title="Trykk for å redigere"` : ''}>${r.verdi}</span>
+      ${erAdmin ? `<button class="rating-slett-btn" onclick="window.slettSpillerBekreft(${jsArg(r.spillerId)})" title="Slett spiller" aria-label="Slett spiller">🗑</button>` : ''}
     </div>
-  `).join('');
+  `).join('') + (aktivFane === 'allround'
+    ? `<div style="padding:10px 14px;font-size:12px;color:var(--muted2);text-align:center">Krever rating i minst ${MIN_KATEGORIER_ALLROUND} kategorier</div>`
+    : '');
 }
 
 /**
@@ -321,7 +329,9 @@ function beregnGrafmodell(historikkPerKategori) {
     const vindu = tilVindu(medStart[k]);
     if (vindu.length) punkterPerKategori[k] = vindu;
   });
-  const allroundPunkter = tilVindu(allroundRaa);
+  // Samme krav som selve allround-verdien, se allroundCalculator.js.
+  const antallSpilte = kategorier.filter(k => raPunkterPerKategori[k].length > 0).length;
+  const allroundPunkter = antallSpilte >= MIN_KATEGORIER_ALLROUND ? tilVindu(allroundRaa) : [];
 
   return { punkterPerKategori, allroundPunkter, domeneMaks };
 }
@@ -375,16 +385,17 @@ function byggRatingSvg(historikkPerKategori) {
 
 async function hentHistorikkForSpiller(spillerId) {
   const historikkPerKategori = {};
+  const ratingerPerKategori = {}; // kun kategorier spilleren faktisk har rating i
   await Promise.all(ALLE_KATEGORIER.map(async kategori => {
     const snap = await getDoc(doc(db, SAM.PLAYER_CATEGORY_RATINGS, `${spillerId}_${kategori}`));
     historikkPerKategori[kategori] = snap.exists() ? (snap.data().historikk ?? []) : [];
+    if (snap.exists()) ratingerPerKategori[kategori] = snap.data().elo;
   }));
 
   // NB: Allround hentes IKKE lenger her som egen historikk -- den
   // avledes nå av beregnGrafmodell() fra kategori-historikkene (se
-  // konvergensregelen der). Den lagrede "gjeldende allround"-verdien
-  // (playerAllround.allround) brukes fortsatt, men kun til tall-
-  // visningen øverst i profilen -- hentes direkte i apneSpillerprofil().
+  // konvergensregelen der). Tallet øverst i profilen regnes ut fra
+  // ratingerPerKategori med samme beregnAllround() som ved lagring.
 
   // Spør klubbens EGEN økt-subcollection (klubber/{klubbId}/sessions,
   // se firebase.js/domain-repository-firestoreRatingRepository.js) med
@@ -409,7 +420,7 @@ async function hentHistorikkForSpiller(spillerId) {
     console.error('[ratingLists] Kunne ikke hente øktehistorikk:', e);
   }
 
-  return { historikkPerKategori, okter };
+  return { historikkPerKategori, ratingerPerKategori, okter };
 }
 
 window.apneSpillerprofil = async function (spillerId) {
@@ -428,10 +439,10 @@ window.apneSpillerprofil = async function (spillerId) {
   document.getElementById('modal-spillerprofil').style.display = 'flex';
 
   try {
-    const allroundSnap = await getDoc(doc(db, SAM.PLAYER_ALLROUND, spillerId));
-    document.getElementById('spillerprofil-allround').textContent = allroundSnap.exists() ? allroundSnap.data().allround : STARTRATING;
-
-    const { historikkPerKategori, okter } = await hentHistorikkForSpiller(spillerId);
+    const { historikkPerKategori, ratingerPerKategori, okter } = await hentHistorikkForSpiller(spillerId);
+    const allround = beregnAllround(ratingerPerKategori);
+    document.getElementById('spillerprofil-allround').textContent = allround
+      ?? `– (${Object.keys(ratingerPerKategori).length} av ${MIN_KATEGORIER_ALLROUND} kategorier)`;
     document.getElementById('spillerprofil-graf').innerHTML = byggRatingSvg(historikkPerKategori);
 
     document.getElementById('spillerprofil-historikk').innerHTML = okter.length
@@ -485,7 +496,7 @@ window.visSammenlignSeksjon = async function () {
     return;
   }
 
-  const opsjonerHtml = alternativer.map(([id, navn]) => `<option value="${id}">${escHtml(navn)}</option>`).join('');
+  const opsjonerHtml = alternativer.map(([id, navn]) => `<option value="${escHtml(id)}">${escHtml(navn)}</option>`).join('');
   const selectA = document.getElementById('sammenlign-a');
   const selectB = document.getElementById('sammenlign-b');
   selectA.innerHTML = opsjonerHtml;
@@ -496,26 +507,19 @@ window.visSammenlignSeksjon = async function () {
   await window.tegnSammenligning();
 };
 
-/** Henter en spillers rating i alle kategorier + allround, med STARTRATING som fallback. */
+/** Henter en spillers rating i alle kategorier + allround, med STARTRATING som fallback. allround er null ved for få kategorier. */
 async function hentRatingerForSpiller(spillerId) {
+  const spilte = {};
   const kategoriRatinger = {};
   ALLE_KATEGORIER.forEach(k => { kategoriRatinger[k] = STARTRATING; });
 
   const snap = await getDocs(query(collection(db, SAM.PLAYER_CATEGORY_RATINGS), where('spillerId', '==', spillerId)));
   snap.docs.forEach(d => {
     const data = d.data();
-    if (data.kategori) kategoriRatinger[data.kategori] = data.elo ?? STARTRATING;
+    if (data.kategori) spilte[data.kategori] = data.elo ?? STARTRATING;
   });
 
-  let allround = STARTRATING;
-  try {
-    const allroundSnap = await getDoc(doc(db, SAM.PLAYER_ALLROUND, spillerId));
-    if (allroundSnap.exists()) allround = allroundSnap.data().allround ?? STARTRATING;
-  } catch (e) {
-    console.warn('[sammenlign] Kunne ikke hente allround:', e?.message);
-  }
-
-  return { ...kategoriRatinger, allround };
+  return { ...kategoriRatinger, ...spilte, allround: beregnAllround(spilte) };
 }
 
 window.tegnSammenligning = async function () {
@@ -534,6 +538,14 @@ window.tegnSammenligning = async function () {
   container.innerHTML = rekkefolge.map(kategori => {
     const va = ratingA[kategori];
     const vb = ratingB[kategori];
+    if (va === null || vb === null) {
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--muted2)">
+          <span style="font-family:'DM Mono',monospace;font-size:16px;font-weight:700">${va ?? '–'}</span>
+          <span style="text-align:center">${KATEGORI_IKON[kategori]} Allround<br><span style="font-size:12px;color:var(--muted)">Krever ${MIN_KATEGORIER_ALLROUND} kategorier</span></span>
+          <span style="font-family:'DM Mono',monospace;font-size:16px;font-weight:700">${vb ?? '–'}</span>
+        </div>`;
+    }
     const total = (va + vb) || 1;
     const pctA = Math.round((va / total) * 100);
     const diff = va - vb;
@@ -721,7 +733,7 @@ async function lagreRedigertRating(spillerId, kategori, nyVerdi) {
     );
     // Hold kategori-leaderboardet konsistent med den nye verdien -- denne
     // skrivingen går IKKE via firestoreRatingRepository.js sin
-    // lagreOktResultat() (som ellers vedlikeholder leaderboardet), siden
+    // lagreOktResultater() (som ellers vedlikeholder leaderboardet), siden
     // dette er en enkeltstående admin-redigering, ikke en fullført økt.
     await oppdaterLeaderboardRad(klubbId, kategori, spillerId, nyVerdi);
     // Hold Allround konsistent med den nye verdien -- samme funksjon som

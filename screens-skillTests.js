@@ -13,7 +13,7 @@
 // kjører uendret -- vi legger bare til testseksjonen etterpå.
 // ════════════════════════════════════════════════════════
 
-import { escHtml, visMelding } from './ui.js';
+import { escHtml, jsArg, visMelding } from './ui.js';
 import { hentSpillerKart, hentAktivKlubbId } from './state.js';
 import { getErAdmin } from './admin.js';
 import { lagFirestoreTestRepository } from './domain-repository-firestoreTestRepository.js';
@@ -120,7 +120,7 @@ async function visFerdighetstester(spillerId) {
     const kortHtml = ALLE_TESTER.map((t, i) => byggTestKort(t, resultater[i])).join('');
 
     const adminKnapp = getErAdmin()
-      ? `<button class="knapp knapp-omriss knapp-liten" style="width:100%;margin-top:4px" onclick="window.apneRegistrerTest('${spillerId}')">Registrer test</button>`
+      ? `<button class="knapp knapp-omriss knapp-liten" style="width:100%;margin-top:4px" onclick="window.apneRegistrerTest(${jsArg(spillerId)})">Registrer test</button>`
       : '';
 
     container.innerHTML = `
@@ -162,7 +162,8 @@ function sikreRegistrerTestModal() {
     <div class="modal-bakgrunn" id="modal-registrer-test" style="display:none" onclick="if(event.target===this)window.lukkRegistrerTest()">
       <div class="modal">
         <div class="modal-tittel">Registrer test</div>
-        <div class="modal-tekst" id="registrer-test-spillernavn"></div>
+        <div class="modal-tekst" id="registrer-test-spillernavn" style="margin-bottom:4px"></div>
+        <div style="font-size:12px;color:var(--muted2);margin-bottom:14px">Tester du ikke fyller ut, blir ikke lagret.</div>
         <div id="registrer-test-innhold"></div>
         <button class="knapp knapp-primaer" style="width:100%;margin-top:14px" id="registrer-test-lagre-knapp" onclick="window.lagreRegistrertTest()">Lagre testresultat</button>
         <button class="knapp knapp-omriss" style="width:100%;margin-top:10px" onclick="window.lukkRegistrerTest()">Avbryt</button>
@@ -184,7 +185,7 @@ function byggRegistrerTestBlokk(testType) {
     const felt = Array.from({ length: malemetode.antallForsok }, (_, i) => `
       <input type="number" min="0" inputmode="numeric" id="regtest-${testType}-${i}"
              oninput="window.oppdaterRegtestBadge('${testType}')"
-             style="width:15%;text-align:center;font-family:'DM Mono',monospace" placeholder="0">
+             style="width:15%;padding:12px 2px;text-align:center;font-family:'DM Mono',monospace" placeholder="–">
     `).join('');
     return `
       <div style="background:#0b1626;border:1px solid var(--border);border-radius:14px;padding:12px;margin-bottom:10px">
@@ -199,23 +200,34 @@ function byggRegistrerTestBlokk(testType) {
       ${header}
       <div style="display:flex;align-items:center;gap:10px">
         <input type="range" min="0" max="${malemetode.antallForsok}" value="0" id="regtest-${testType}-slider"
-               oninput="window.oppdaterRegtestBadge('${testType}')" style="flex:1">
+               oninput="this.dataset.brukt='1';window.oppdaterRegtestBadge('${testType}')" style="flex:1">
         <span style="font-size:12px;color:var(--muted2);min-width:64px;text-align:right">
-          <span id="regtest-${testType}-antall">0</span> av ${malemetode.antallForsok}
+          <span id="regtest-${testType}-antall">–</span> av ${malemetode.antallForsok}
         </span>
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:6px">Prosent: <span id="regtest-${testType}-verdi" style="font-family:'DM Mono',monospace;color:var(--white)">–</span></div>
     </div>`;
 }
 
+/**
+ * Leser én test fra skjemaet. null betyr at testen ikke er utfylt, og da
+ * skal den ikke lagres -- en tom test er ikke det samme som resultatet 0.
+ * Snitt-tester regnes av de forsøkene som er fylt ut.
+ */
 function lesRegtestVerdi(testType) {
   const malemetode = TEST_MALEMETODE[testType];
   if (malemetode.type === 'snitt') {
     const forsok = Array.from({ length: malemetode.antallForsok }, (_, i) =>
-      Number(document.getElementById(`regtest-${testType}-${i}`)?.value) || 0);
+      document.getElementById(`regtest-${testType}-${i}`)?.value.trim() ?? '')
+      .filter(v => v !== '')
+      .map(Number);
+    if (!forsok.length) return null;
     return { verdi: beregnSnitt(forsok), forsok, antallVellykket: null, antallForsok: null };
   }
-  const antallVellykket = Number(document.getElementById(`regtest-${testType}-slider`)?.value) || 0;
+  // En slider har alltid en verdi, så "brukt" skiller ekte 0 fra urørt.
+  const slider = document.getElementById(`regtest-${testType}-slider`);
+  if (!slider?.dataset.brukt) return null;
+  const antallVellykket = Number(slider.value) || 0;
   return {
     verdi: beregnProsent(antallVellykket, malemetode.antallForsok),
     forsok: null, antallVellykket, antallForsok: malemetode.antallForsok,
@@ -223,17 +235,16 @@ function lesRegtestVerdi(testType) {
 }
 
 window.oppdaterRegtestBadge = function (testType) {
-  const malemetode = TEST_MALEMETODE[testType];
-  const { verdi, antallVellykket } = lesRegtestVerdi(testType);
+  const resultat = lesRegtestVerdi(testType);
 
-  if (malemetode.type === 'prosent') {
-    document.getElementById(`regtest-${testType}-antall`).textContent = antallVellykket;
+  if (TEST_MALEMETODE[testType].type === 'prosent') {
+    document.getElementById(`regtest-${testType}-antall`).textContent = resultat?.antallVellykket ?? '–';
   }
-  document.getElementById(`regtest-${testType}-verdi`).textContent = formaterEnhet(testType, verdi);
+  document.getElementById(`regtest-${testType}-verdi`).textContent = resultat ? formaterEnhet(testType, resultat.verdi) : '–';
 
-  const terskler = regTestTerskler[testType] ?? [];
-  const { nivaNummer, nivaNavn } = finnNiva(verdi, terskler);
   const badge = document.getElementById(`regtest-${testType}-badge`);
+  if (!resultat) { badge.textContent = 'Ikke utfylt'; return; }
+  const { nivaNummer, nivaNavn } = finnNiva(resultat.verdi, regTestTerskler[testType] ?? []);
   badge.textContent = `Nivå ${nivaNummer} · ${nivaNavn}`;
 };
 
@@ -264,14 +275,21 @@ window.lukkRegistrerTest = function () {
 
 window.lagreRegistrertTest = async function () {
   if (!regTestSpillerId) return;
+  const utfylte = ALLE_TESTER
+    .map(testType => ({ testType, resultat: lesRegtestVerdi(testType) }))
+    .filter(t => t.resultat !== null);
+  if (!utfylte.length) {
+    visMelding('Fyll ut minst én test', 'advarsel');
+    return;
+  }
   const knapp = document.getElementById('registrer-test-lagre-knapp');
   knapp.disabled = true;
   knapp.textContent = 'Lagrer…';
 
   try {
     const klubbId = hentAktivKlubbId();
-    await Promise.all(ALLE_TESTER.map(testType => {
-      const { verdi, forsok, antallVellykket, antallForsok } = lesRegtestVerdi(testType);
+    await Promise.all(utfylte.map(({ testType, resultat }) => {
+      const { verdi, forsok, antallVellykket, antallForsok } = resultat;
       const { nivaNummer, nivaNavn } = finnNiva(verdi, regTestTerskler[testType] ?? []);
       return testRepo.lagreTestresultat({
         spillerId: regTestSpillerId, klubbId, testType,

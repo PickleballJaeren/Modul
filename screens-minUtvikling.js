@@ -24,10 +24,10 @@ import { escHtml } from './ui.js';
 import {
   hentSpillerKart, hentAktivKlubbId, hentMinSpillerId, settMinSpillerId,
 } from './state.js';
-import { db, SAM, doc, getDoc } from './firebase.js';
 import { lagFirestoreRatingRepository } from './domain-repository-firestoreRatingRepository.js';
 import { beregnUtvikling } from './domain-rating-utvikling.js';
-import { ALLE_KATEGORIER, RATINGKATEGORI_NAVN, KONKURRANSE_NAVN, STARTRATING } from './domain-constants.js';
+import { beregnAllround } from './domain-rating-allroundCalculator.js';
+import { ALLE_KATEGORIER, RATINGKATEGORI_NAVN, KONKURRANSE_NAVN } from './domain-constants.js';
 
 const ratingRepo = lagFirestoreRatingRepository(); // egen instans, kun til lesing her
 
@@ -61,16 +61,6 @@ async function hentRatingerPerKategori(spillerId) {
   return ratingerPerKategori;
 }
 
-async function hentAllround(spillerId) {
-  try {
-    const snap = await getDoc(doc(db, SAM.PLAYER_ALLROUND, spillerId));
-    return snap.exists() ? snap.data().allround : STARTRATING;
-  } catch (e) {
-    console.error('[minUtvikling] Kunne ikke hente allround:', e);
-    return STARTRATING;
-  }
-}
-
 function byggKategoriTagg(kategori) {
   return `<span class="kat-tag kat-${kategori}" style="margin:0 4px 4px 0">${escHtml(RATINGKATEGORI_NAVN[kategori] ?? kategori)}</span>`;
 }
@@ -88,10 +78,8 @@ async function visUtvikling(spillerId, erMeg) {
   container.innerHTML = '<div class="laster"><span class="laster-snurr"></span>Henter utviklingsbilde…</div>';
 
   try {
-    const [ratingerPerKategori, allround] = await Promise.all([
-      hentRatingerPerKategori(spillerId),
-      hentAllround(spillerId),
-    ]);
+    const ratingerPerKategori = await hentRatingerPerKategori(spillerId);
+    const allround = beregnAllround(ratingerPerKategori);
     const { styrker, potensial, anbefalteKonkurranser } = beregnUtvikling(ratingerPerKategori, allround);
 
     const styrkerHtml = styrker.length
@@ -200,7 +188,7 @@ async function apneVelgMinSpillerModal() {
   const alternativer = [...spillerKart.entries()].sort((a, b) => a[1].localeCompare(b[1], 'no'));
   const select = document.getElementById('velg-min-spiller-select');
   select.innerHTML = alternativer.length
-    ? alternativer.map(([id, navn]) => `<option value="${id}">${escHtml(navn)}</option>`).join('')
+    ? alternativer.map(([id, navn]) => `<option value="${escHtml(id)}">${escHtml(navn)}</option>`).join('')
     : '<option value="">Ingen spillere funnet</option>';
   document.getElementById('modal-velg-min-spiller').style.display = 'flex';
 }

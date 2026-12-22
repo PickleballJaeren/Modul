@@ -46,7 +46,7 @@ bytter ratingalgoritme senere uten å røre noe annet.
         pairwiseAverageElo.js     IRatingAlgorithm-implementasjon
         provisionalPolicy.js      K-faktor og etablert-status
         courtAssignment.js        Komprimert stige-seeding
-        allroundCalculator.js     Z-score-normalisering
+        allroundCalculator.js     Snitt av kategoriene, krever minst 3
         ratingService.js          Orkestrerer alt over via dependency injection
 
       repository/
@@ -72,7 +72,7 @@ navngitte moduler**, ikke som én stor fil:
 | Par på samme sluttbane ekskluderes fra sammenligning | `pairwiseAverageElo.js` |
 | Provisional-status telles separat per konkurranse | `provisionalPolicy.js` (tar imot fremgang for én konkurranse om gangen) |
 | Komprimert stige ved <28 spillere | `courtAssignment.js` |
-| Allround = z-score, referanse-std 100, kun etablerte i populasjonen | `allroundCalculator.js` |
+| Allround = snitt av spilte kategorier, krever minst 3 (`MIN_KATEGORIER_ALLROUND`) | `allroundCalculator.js` |
 | Konkurranse -> ratingkategori-mapping (Volley Reset + Volley Drive deler Power Play) | `constants.js` |
 
 Det betyr at hvis du f.eks. vil bytte fra "enkel pairwise-gjennomsnitt" til
@@ -88,9 +88,17 @@ en test-mock eller en annen database):
 ```
 hentRatingForKategori(spillerId, kategori)      -> { elo, historikk }
 hentFremgangForKonkurranse(spillerId, konkurranse) -> { treningsAntall, status }
-hentPopulasjonsstatistikk(kategori)             -> { snitt, std, n } (kun etablerte)
-lagreOktResultat(okt)                            -> lagrer i arkiv + oppdaterer alt
+lagreOktResultater(resultater, klubbId)         -> arkiv + rating + leaderboards i én transaksjon
+lagreAllroundFlere(oppdateringer, klubbId)      -> allround + allround-leaderboard
+hentAllroundLeaderboard / erstattAllroundLeaderboard
 ```
+
+**oktId:** hver aktivitet får en fast id ved øktstart. Den følger økten i
+`activeSessions` og er dokument-id i arkivet. Derfor telles en økt aldri to
+ganger, og en økt kan ikke overskrive eller slette en annen.
+
+**Start av økt:** alle økter startes i `screens-treningsspor.js` (`visNyOkt()`).
+Med én aktivitet overtar `activeSession`/`registerFinish`/`oktResultat`.
 
 Dette er dependency injection i praksis: `ratingService.js` tar imot
 repositoryet som parameter og bryr seg aldri om at det er Firestore under.
@@ -116,6 +124,7 @@ klubber/{klubbId}/sessions/{oktId}
 
 leaderboards/{klubbId}_{fane}
   klubbId, fane, rader: [{spillerId, verdi}] (sortert, maks 50)
+  minKategorier  (kun allround -- mangler den, regnes listen om ved neste visning)
   -- ferdig-sortert lese-kopi av playerCategoryRatings/playerAllround,
   -- vedlikeholdt av samme skriving som oppdaterer selve ratingen. Se
   -- domain-repository-leaderboardRepository.js og KVOTE.md.

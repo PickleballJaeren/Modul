@@ -47,7 +47,7 @@ export function lagFirestoreTestRepository() {
    * ettertid -- samme filosofi som sessions/-arkivet for rating) pluss
    * oppdatering av spillerens "gjeldende + siste tester"-dokument, som
    * gjør profilvisningen rask uten å måtte scanne hele arkivet.
-   * Samme batch-mønster som lagreOktResultat() i
+   * Samme alt-eller-ingenting-prinsipp som lagreOktResultater() i
    * firestoreRatingRepository.js -- én batch, ingen halvferdig tilstand
    * hvis noe feiler underveis.
    */

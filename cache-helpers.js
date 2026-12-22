@@ -20,8 +20,31 @@
 //   cache.tomAlt();                              // fjern alt under dette prefikset
 // ════════════════════════════════════════════════════════
 
+const FELLES_PREFIKS = 'pb_cache_';
+
+function slettMedPrefiks(prefiks) {
+  try {
+    const fjernes = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k?.startsWith(prefiks)) fjernes.push(k);
+    }
+    fjernes.forEach(k => sessionStorage.removeItem(k));
+  } catch (e) {
+    // cache er valgfri -- trygt å ignorere, se hent() under
+  }
+}
+
+/**
+ * Tømmer ALLE cacher (ratinglister og arkiv). Kalles når en økt er
+ * fullført, siden den endrer begge deler.
+ */
+export function tomAlleCacher() {
+  slettMedPrefiks(FELLES_PREFIKS);
+}
+
 export function lagSessionCache(navnerom, ttlMs) {
-  const prefiks = `pb_cache_${navnerom}_`;
+  const prefiks = `${FELLES_PREFIKS}${navnerom}_`;
 
   function fullNokkel(nokkel) {
     return prefiks + nokkel;
@@ -58,16 +81,7 @@ export function lagSessionCache(navnerom, ttlMs) {
   }
 
   function tomAlt() {
-    try {
-      const fjernes = [];
-      for (let i = 0; i < sessionStorage.length; i++) {
-        const k = sessionStorage.key(i);
-        if (k?.startsWith(prefiks)) fjernes.push(k);
-      }
-      fjernes.forEach(k => sessionStorage.removeItem(k));
-    } catch (e) {
-      // se hent() -- trygt å ignorere
-    }
+    slettMedPrefiks(prefiks);
   }
 
   return { hent, sett, slett, tomAlt };

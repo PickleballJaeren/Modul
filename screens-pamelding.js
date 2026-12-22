@@ -205,7 +205,7 @@ async function tegnMeldInteresseInnhold(klubbId, runde) {
   const alternativer = [...spillerKart.entries()].sort((a, b) => a[1].localeCompare(b[1], 'no'));
   const select = document.getElementById('meld-interesse-spiller');
   select.innerHTML = `<option value="">— Velg deg selv —</option>` +
-    alternativer.map(([id, navn]) => `<option value="${id}">${escHtml(navn)}</option>`).join('');
+    alternativer.map(([id, navn]) => `<option value="${escHtml(id)}">${escHtml(navn)}</option>`).join('');
 
   // Forhåndsutfyll med sist husket spiller for DENNE klubben, forutsatt
   // at spilleren fortsatt finnes (kan ha blitt slettet av admin siden

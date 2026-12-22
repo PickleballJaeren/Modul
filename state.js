@@ -11,8 +11,9 @@
 
 import {
   db, SAM, collection, query, where, getDocs,
-  doc, setDoc, deleteDoc, onSnapshot, serverTimestamp,
+  doc, setDoc, onSnapshot, serverTimestamp, runTransaction,
 } from './firebase.js';
+import { fordelSluttbaner } from './domain-rating-courtAssignment.js';
 
 // ── Økt-tilstand ────────────────────────────────────────
 // Admin gjør ingenting i appen mens selve treningen pågår (spillere
@@ -30,14 +31,17 @@ import {
 // ratingService.fullforOkt() ved slutt.
 //
 // ── sporListe (treningsspor) ──────────────────────────────────────
-// Intern lagring er ALLTID en liste av spor: { konkurranse,
+// Intern lagring er ALLTID en liste av spor: { oktId, konkurranse,
 // deltakerIder, startBaner, plasseringer }[] -- selv en vanlig,
 // enkelt-spor-økt er internt en liste med ÉTT element. Alle
-// funksjonene under (veksleDeltaker, plasserSpiller, osv.) opererer
-// bevisst på "gjeldende spor" (index 0), UENDRET i signatur -- ingen av
-// skjermene (registerPlayers/activeSession/registerFinish/oktResultat)
-// vet noe om sporListe og trenger ikke endres for at dagens
-// enkelt-spor-flyt skal fungere identisk som før.
+// funksjonene under (plasserSpiller, osv.) opererer bevisst på
+// "gjeldende spor" (index 0) -- skjermene for én aktivitet
+// (activeSession/registerFinish/oktResultat) vet ikke noe om sporListe.
+//
+// Økter startes ALLTID med startFlereSpor(), også med én aktivitet (se
+// screens-treningsspor.js). oktId lages da, følger økten i skyen, og er
+// det som gjør at samme økt aldri kan lagres to ganger, og at én økt
+// aldri kan overskrive eller slette en annen.
 //
 // hentOkt() "flater ut" spor 0 til toppnivå (samme felt som tidligere:
 // .konkurranse, .deltakerIder, .startBaner, .plasseringer), pluss et
@@ -47,16 +51,7 @@ import {
 
 let okt = null;
 
-export function startNyOkt(konkurranse) {
-  okt = {
-    sporListe: [{
-      konkurranse,
-      deltakerIder: [],
-      startBaner: null,   // settes rett etter "Start økt" trykkes i registrer-deltakere
-      plasseringer: [],   // rekkefølge admin trykker spillere i ved sluttregistrering
-    }],
-  };
-}
+function nyOktId(konkurranse) { return `${konkurranse}_${Date.now()}`; }
 
 /** Internt: spor 0 -- det ENESTE sporet i dagens (og enn så lenge alltid) enkelt-spor-flyt. */
 function gjeldendeSpor() {
@@ -69,22 +64,8 @@ export function hentOkt() {
   return { ...spor, sporListe: okt.sporListe };
 }
 
-export function erDeltaker(spillerId) {
-  return !!gjeldendeSpor()?.deltakerIder.includes(spillerId);
-}
-
-export function veksleDeltaker(spillerId) {
-  const spor = gjeldendeSpor();
-  if (!spor) return;
-  const i = spor.deltakerIder.indexOf(spillerId);
-  if (i === -1) spor.deltakerIder.push(spillerId);
-  else spor.deltakerIder.splice(i, 1);
-}
-
-export function settStartBaner(baner) {
-  const spor = gjeldendeSpor();
-  if (spor) spor.startBaner = baner;
-}
+/** Id-en som identifiserer hele økten (= første aktivitets id). */
+export function hentGjeldendeOktId() { return gjeldendeSpor()?.oktId ?? null; }
 
 /**
  * Bytter baneplassering mellom to spillere -- for manuell overstyring av
@@ -126,30 +107,27 @@ export function erFerdigPlassert() {
   return !!spor && spor.plasseringer.length === spor.deltakerIder.length;
 }
 
-/** Regner ut sluttbane for hver plasserte spiller: to og to i trykkerekkefølge. */
+/** Regner ut sluttbane for hver plasserte spiller, se fordelSluttbaner(). */
 export function beregnSluttbaner() {
   const spor = gjeldendeSpor();
-  const map = new Map();
-  spor.plasseringer.forEach((id, indeks) => map.set(id, Math.floor(indeks / 2) + 1));
-  return map;
+  return fordelSluttbaner(spor.startBaner, spor.plasseringer);
 }
 
 export function nullstillOkt() { okt = null; }
 
 // ── Multi-spor (treningsspor) ──────────────────────────────────────
-// ADDITIVT lag oppå det som allerede finnes over -- ingen av
-// funksjonene over er endret. Brukes KUN av screens-treningsspor.js.
-// Enkelt-spor-flyten (competitions/registerPlayers/activeSession/
-// registerFinish/oktResultat) kjenner ikke til og bruker aldri disse.
+// Lag oppå det som finnes over. Brukes av screens-treningsspor.js, som
+// starter alle økter og viser økter med flere aktiviteter.
 
 function sporVed(sporIndeks) {
   return okt?.sporListe?.[sporIndeks] ?? null;
 }
 
-/** Starter en økt med FLERE spor samtidig. sporValg: [{ konkurranse, deltakerIder }]. */
+/** Starter en økt med ett eller flere spor. sporValg: [{ konkurranse, deltakerIder }]. */
 export function startFlereSpor(sporValg) {
   okt = {
     sporListe: sporValg.map(s => ({
+      oktId: nyOktId(s.konkurranse),
       konkurranse: s.konkurranse,
       deltakerIder: [...s.deltakerIder],
       startBaner: null,
@@ -188,21 +166,10 @@ export function alleSporFerdigPlassert() {
   return liste.length > 0 && liste.every((_, i) => erFerdigPlassertISpor(i));
 }
 
-/**
- * Regner ut sluttbane for hver plasserte spiller i ETT spor: to og to i
- * trykkerekkefølge, MED forskyvning for banene foregående spor allerede
- * opptar (samme forskyvning som ble brukt da startbanene ble generert i
- * screens-treningsspor.js -- uten denne ville sluttbane alltid telt fra
- * 1, mens startbane var globalt nummerert, og bevegelse-badgen ville
- * vist en falsk flytting for alle spor etter det første).
- */
+/** Regner ut sluttbane for hver plasserte spiller i ETT spor, se fordelSluttbaner(). */
 export function beregnSluttbanerForSpor(sporIndeks) {
-  const liste = hentSporListe();
-  const baneOffset = liste.slice(0, sporIndeks).reduce((sum, s) => sum + (s.startBaner?.length ?? 0), 0);
-  const spor = liste[sporIndeks];
-  const map = new Map();
-  spor?.plasseringer.forEach((id, i) => map.set(id, Math.floor(i / 2) + 1 + baneOffset));
-  return map;
+  const spor = sporVed(sporIndeks);
+  return spor ? fordelSluttbaner(spor.startBaner, spor.plasseringer) : new Map();
 }
 
 // ── Delt RatingService-instans ─────────────────────────
@@ -225,8 +192,8 @@ let aktivKlubbId = null;
 let spillerKart = null; // Map<spillerId, navn>, gyldig for aktivKlubbId
 
 // Overlay-cache for spillernavn som IKKE finnes i players-samlingen --
-// typisk manuelt tillagte spillere (se leggTilManuellSpiller() i
-// screens-registerPlayers.js), som kun eksisterer i minnet til den som
+// typisk manuelt tillagte spillere (se leggTilManuellISpor() i
+// screens-treningsspor.js), som kun eksisterer i minnet til den som
 // la dem til og aldri skrives til Firestore. Holdt ADSKILT fra
 // spillerKart (i stedet for å skrive inn i den) fordi hentSpillerKart()
 // bruker "spillerKart er satt" som signal på at den ALLEREDE har hentet
@@ -314,6 +281,24 @@ export function flettInnSpillerNavn(spillerNavnKart) {
 // i registerFinish.js.
 
 let aktivOktLytter = null; // avmeldingsfunksjon for gjeldende onSnapshot, om noen
+let sisteSkyOkt = null;    // siste kjente innhold i activeSessions/{klubbId}, fra lytteren
+
+/** Kastes når en ANNEN økt allerede er i gang for klubben. */
+export class OktPagarFeil extends Error {
+  constructor() { super('En annen økt er allerede i gang'); this.name = 'OktPagarFeil'; }
+}
+
+/** Øktens id i et activeSessions-dokument. null for dokumenter fra før oktId ble innført. */
+function skyOktId(data) {
+  return data?.oktId ?? data?.sporListe?.[0]?.oktId ?? null;
+}
+
+/** Sant hvis dokumentet er en pågående økt, og en annen enn oktId. */
+function erAnnenPagaendeOkt(data, oktId) {
+  if (!data || data.status === 'fullfort') return false;
+  const id = skyOktId(data);
+  return id !== null && id !== oktId;
+}
 
 function aktivOktRef() {
   const klubbId = hentAktivKlubbId();
@@ -332,17 +317,61 @@ function byggSpillerNavnKart(spillerIder) {
   return kart;
 }
 
-/** Skriver hele den lokale okt-tilstanden til Firestore. No-op uten klubb/baner. */
+function aktivOktDokument() {
+  return {
+    status: 'aktiv',
+    oktId: hentGjeldendeOktId(),
+    sporListe: okt.sporListe,
+    spillerNavn: byggSpillerNavnKart(okt.sporListe.flatMap(s => s.deltakerIder)),
+    oppdatert: serverTimestamp(),
+  };
+}
+
+/**
+ * Deler en NYSTARTET økt. Transaksjon: kaster OktPagarFeil i stedet for å
+ * overskrive dersom klubben allerede har en pågående økt, også når to
+ * admin-enheter starter samtidig.
+ */
+export async function startAktivOktISky() {
+  const ref = aktivOktRef();
+  if (!ref || !gjeldendeSpor()?.startBaner) return;
+  const dokument = aktivOktDokument();
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    const data = snap.exists() ? snap.data() : null;
+    if (data && data.status !== 'fullfort' && skyOktId(data) !== dokument.oktId) throw new OktPagarFeil();
+    tx.set(ref, dokument);
+  });
+}
+
+/**
+ * Skriver endringer i en økt som alt er i gang. No-op uten klubb/baner.
+ * Vanlig setDoc (ikke transaksjon) med vilje: den legges i kø ved
+ * nettbrudd og sendes når nettet er tilbake. Sjekken mot lytterens siste
+ * data hindrer at en enhet som har hengt etter skriver over en nyere økt.
+ */
 export async function lagreAktivOktTilSky() {
   const ref = aktivOktRef();
-  const spor = gjeldendeSpor();
-  if (!ref || !spor?.startBaner) return;
-  const alleDeltakere = okt.sporListe.flatMap(s => s.deltakerIder);
-  await setDoc(ref, {
-    status: 'aktiv',
-    sporListe: okt.sporListe,
-    spillerNavn: byggSpillerNavnKart(alleDeltakere),
+  if (!ref || !gjeldendeSpor()?.startBaner) return;
+  if (erAnnenPagaendeOkt(sisteSkyOkt, hentGjeldendeOktId())) throw new OktPagarFeil();
+  await setDoc(ref, aktivOktDokument());
+}
+
+/** Felles for de to under. Rører ikke dokumentet hvis en annen økt er startet i mellomtiden. */
+async function skrivFullfortTilSky(oktId, felter, spillerIder) {
+  const ref = aktivOktRef();
+  if (!ref) return;
+  const dokument = {
+    status: 'fullfort',
+    oktId: oktId ?? null,
+    ...felter,
+    spillerNavn: byggSpillerNavnKart(spillerIder),
     oppdatert: serverTimestamp(),
+  };
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (snap.exists() && erAnnenPagaendeOkt(snap.data(), oktId)) return;
+    tx.set(ref, dokument);
   });
 }
 
@@ -350,51 +379,44 @@ export async function lagreAktivOktTilSky() {
  * Markerer den delte økten som fullført, MED resultatet vedlagt, i stedet
  * for å slette den med det samme -- slik at andre som følger økten (via
  * "Pågående økt"-kortet, se app.js) også får se resultatskjermen når
- * admin trykker "Fullfør økt". Overskriver dokumentet fullstendig, så
- * de gamle feltene (deltakerIder, startBaner osv.) forsvinner naturlig.
- * Selve slettingen skjer først når noen trykker "Ferdig" på
- * resultatskjermen, se lukkOktResultat() i screens-oktResultat.js.
+ * admin trykker "Fullfør økt". Selve slettingen skjer først når noen
+ * trykker "Ferdig" på resultatskjermen, se lukkOktResultat() i
+ * screens-oktResultat.js.
  */
 export async function fullforAktivOktISky(resultat) {
-  const ref = aktivOktRef();
-  if (!ref) return;
-  const ider = resultat.resultatPerSpiller.map(r => r.spillerId);
-  await setDoc(ref, {
-    status: 'fullfort',
-    konkurranse: resultat.konkurranse,
-    resultat,
-    spillerNavn: byggSpillerNavnKart(ider),
-    oppdatert: serverTimestamp(),
-  });
+  await skrivFullfortTilSky(
+    resultat.oktId,
+    { konkurranse: resultat.konkurranse, resultat },
+    resultat.resultatPerSpiller.map(r => r.spillerId),
+  );
 }
 
 /**
- * Markerer den delte økten som fullført, med resultat fra FLERE spor.
- * Additiv variant av fullforAktivOktISky() over -- brukes kun av
- * screens-treningsspor.js. Live-siden (live.js) og "pågående økt"-
- * kortet (app.js) viser i denne omgangen ikke et fullt resultat for
- * multi-spor-økter (kjent, bevisst avgrenset v1-begrensning) -- selve
- * lagringen i arkivet (ratingService.fullforOkt() per spor) er upåvirket
- * og fullstendig uansett.
+ * Som over, for en økt med FLERE aktiviteter (felt: resultater, en liste).
  */
 export async function fullforFlereSporISky(resultater) {
-  const ref = aktivOktRef();
-  if (!ref) return;
-  const alleIder = resultater.flatMap(r => r.resultatPerSpiller.map(x => x.spillerId));
-  await setDoc(ref, {
-    status: 'fullfort',
-    resultater,
-    spillerNavn: byggSpillerNavnKart(alleIder),
-    oppdatert: serverTimestamp(),
-  });
+  await skrivFullfortTilSky(
+    resultater[0]?.oktId,
+    { resultater },
+    resultater.flatMap(r => r.resultatPerSpiller.map(x => x.spillerId)),
+  );
 }
 
-/** Fjerner den delte økten -- kalles ved avbrytelse, eller når noen
- * lukker resultatskjermen etter en fullført økt. */
-export async function slettAktivOktFraSky() {
+/**
+ * Fjerner den delte økten -- ved avbrytelse, eller når noen lukker
+ * resultatskjermen. Sletter KUN hvis dokumentet fortsatt gjelder oktId:
+ * den som lukker et gammelt resultat skal ikke kunne slette en ny økt.
+ */
+export async function slettAktivOktFraSky(oktId) {
   const ref = aktivOktRef();
   if (!ref) return;
-  await deleteDoc(ref);
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    const id = skyOktId(snap.data());
+    if (id !== null && id !== oktId) return;
+    tx.delete(ref);
+  });
 }
 
 /**
@@ -406,22 +428,21 @@ export async function slettAktivOktFraSky() {
  * som dekker samme tilfelle for rå Firestore-data i app.js/live.js).
  */
 export function gjenopprettOktLokalt(data) {
-  okt = {
-    sporListe: data.sporListe ?? [{
-      konkurranse: data.konkurranse,
-      deltakerIder: data.deltakerIder ?? [],
-      startBaner: data.startBaner ?? null,
-      plasseringer: data.plasseringer ?? [],
-    }],
-  };
+  const sporListe = data.sporListe ?? [{
+    konkurranse: data.konkurranse,
+    deltakerIder: data.deltakerIder ?? [],
+    startBaner: data.startBaner ?? null,
+    plasseringer: data.plasseringer ?? [],
+  }];
+  // oktId mangler kun på økter som ble startet før oktId ble innført.
+  okt = { sporListe: sporListe.map(s => ({ ...s, oktId: s.oktId ?? nyOktId(s.konkurranse) })) };
   flettInnSpillerNavn(data.spillerNavn);
 }
 
 /**
  * Henter data for FØRSTE spor fra et rått activeSessions-dokument, til
  * bruk FØR noe er gjenopprettet lokalt -- f.eks. "pågående økt"-kortet
- * på hjemskjermen (app.js) og den frikoblede live-siden (live.js), som
- * begge leser Firestore-data direkte uten å gå via hentOkt(). Samme
+ * på hjemskjermen (app.js), som leser Firestore-data direkte. Samme
  * fallback til gammelt format som gjenopprettOktLokalt().
  */
 export function forsteSporData(data) {
@@ -439,11 +460,15 @@ export function lyttPaaAktivOkt(klubbId, callback) {
   if (!klubbId) { callback(null); return; }
   aktivOktLytter = onSnapshot(
     doc(db, SAM.AKTIV_OKT, klubbId),
-    snap => callback(snap.exists() ? snap.data() : null),
+    snap => {
+      sisteSkyOkt = snap.exists() ? snap.data() : null;
+      callback(sisteSkyOkt);
+    },
     e => { console.error('[state] Lytting på aktiv økt feilet:', e); callback(null); },
   );
 }
 
 export function stoppAktivOktLytting() {
   if (aktivOktLytter) { aktivOktLytter(); aktivOktLytter = null; }
+  sisteSkyOkt = null;
 }

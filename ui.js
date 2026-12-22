@@ -37,6 +37,16 @@ export function escHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Gjør en verdi trygg som strengargument i en inline-handler, inkludert
+ * anførselstegnene rundt: onclick="window.velg(${jsArg(id)})".
+ * escHtml() alene holder ikke der -- nettleseren gjør &#39; om til ' FØR
+ * koden kjøres, så en id med apostrof ville ødelagt handleren.
+ */
+export function jsArg(verdi) {
+  return escHtml(JSON.stringify(String(verdi ?? '')));
+}
+
 // ════════════════════════════════════════════════════════
 // NAVIGASJON
 // Enkel skjermbytter — skjuler alle .screen, viser skjerm-<navn>.

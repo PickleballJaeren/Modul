@@ -2,7 +2,7 @@
 // sw.js — Service Worker for 1 vs 1 (flat filstruktur)
 // Samme cache-shell-strategi som Stafettligaen sin sw.js.
 // ════════════════════════════════════════════════════════
-const VERSJON    = 8; // bumpet: leaderboard/arkiv-omstrukturering + rules-innstramming, se KVOTE.md
+const VERSJON    = 10; // bumpet: live-side og angre for flere aktiviteter, navn med spesialtegn, tomme tester
 const CACHE_NAVN = `1vs1-v${VERSJON}`;
 
 const SHELL = [
@@ -30,6 +30,10 @@ const SHELL = [
   './domain-rating-utvikling.js',
   './domain-rating-ratingService.js',
   './domain-repository-firestoreRatingRepository.js',
+  './domain-repository-firestoreTestRepository.js',
+  './domain-repository-firestorePameldingRepository.js',
+  './domain-tests-constants.js',
+  './domain-tests-nivaVurdering.js',
   './screens-competitions.js',
   './screens-registerPlayers.js',
   './screens-activeSession.js',
@@ -38,6 +42,9 @@ const SHELL = [
   './screens-ratingLists.js',
   './screens-archive.js',
   './screens-minUtvikling.js',
+  './screens-skillTests.js',
+  './screens-pamelding.js',
+  './screens-treningsspor.js',
   './logo.svg',
   './icon-192.png',
   './icon-512.png',

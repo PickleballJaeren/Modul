@@ -2,7 +2,7 @@
 // archive.js — Arkiv-skjermen
 // Hver økt lagres i klubbens EGEN subcollection (klubber/{klubbId}/
 // sessions) når den fullføres, se domain-repository-
-// firestoreRatingRepository.js sin lagreOktResultat() -- ingen egen
+// firestoreRatingRepository.js sin lagreOktResultater() -- ingen egen
 // arkiv-samling, og ikke lenger noen flat, delt samling på tvers av
 // klubber (se KVOTE.md for hvorfor dette ble endret).
 // ════════════════════════════════════════════════════════
@@ -34,7 +34,11 @@ export function nullstillArkivCache() {
 }
 
 function datoTekstFor(okt) {
-  const dato = okt.dato?.toDate ? okt.dato.toDate() : new Date();
+  // En økt fra sessionStorage-cachen har vært innom JSON, og datoen er da et
+  // rent {seconds, nanoseconds}-objekt uten toDate().
+  const dato = okt.dato?.toDate ? okt.dato.toDate()
+    : okt.dato?.seconds ? new Date(okt.dato.seconds * 1000)
+    : new Date();
   return dato.toLocaleDateString('no-NO', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 

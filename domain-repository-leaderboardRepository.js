@@ -6,8 +6,8 @@
 // så ratinglistene måtte tidligere lese HELE samlingen (alle klubber,
 // alle spillere) og filtrere/sortere i klienten -- se KVOTE.md. Denne
 // modulen holder i stedet ett lite, ferdig-sortert dokument per
-// klubb+fane, oppdatert i SAMME batch som selve rating-skrivingen
-// (lagreOktResultat/lagreAllround i firestoreRatingRepository.js, samt
+// klubb+fane, oppdatert i SAMME transaksjon som selve rating-skrivingen
+// (lagreOktResultater/lagreAllroundFlere i firestoreRatingRepository.js, samt
 // manuell rating-redigering i screens-ratingLists.js). Kostnaden
 // flyttes dermed fra "les alt, hver gang noen åpner listen" til "skriv
 // litt mer, når rating faktisk endres" -- og skriving skjer sjeldent
@@ -24,77 +24,49 @@
 // screens-ratingLists.js.
 // ════════════════════════════════════════════════════════
 
-import { db, SAM, doc, getDoc, setDoc } from './firebase.js';
+import { db, SAM, doc, getDoc, setDoc, runTransaction } from './firebase.js';
 
 const MAKS_RADER = 50;
 
-function leaderboardDokId(klubbId, fane) {
-  return `${klubbId}_${fane}`;
-}
-
-/** Henter ett leaderboard-dokument. Returnerer tom liste hvis det ikke finnes ennå (f.eks. helt ny klubb). */
-export async function hentLeaderboard(klubbId, fane) {
-  if (!klubbId) return [];
-  try {
-    const snap = await getDoc(doc(db, SAM.LEADERBOARDS, leaderboardDokId(klubbId, fane)));
-    return snap.exists() ? (snap.data().rader ?? []) : [];
-  } catch (e) {
-    console.error('[leaderboardRepository] Kunne ikke hente leaderboard:', e);
-    return [];
-  }
+export function leaderboardRef(klubbId, fane) {
+  return doc(db, SAM.LEADERBOARDS, `${klubbId}_${fane}`);
 }
 
 /**
- * Slår sammen FLERE spilleres nye verdier inn i ett leaderboard-dokument
- * med kun ÉN lesing og ÉN skriving totalt -- selv om oppdateringen
- * gjelder mange spillere (f.eks. alle deltakerne i en nettopp fullført
- * økt, som alle traff samme kategori/leaderboard-dokument).
- *
- * VIKTIG (race condition): må IKKE gjøres som flere parallelle/
- * sekvensielle kall til en "les gjeldende, skriv ny"-funksjon for hver
- * enkelt spiller -- da vil kall nummer to lese dokumentet FØR kall
- * nummer én sin skriving er committet (spesielt når skrivingen går inn
- * i en batch, som ikke committer før helt til slutt), og resultatet
- * blir at kun den siste spillerens endring faktisk overlever. Denne
- * funksjonen unngår det ved å slå sammen alle endringene i minnet FØR
- * det gjøres én eneste skriving.
- *
- * @param {string} klubbId
- * @param {string} fane
- * @param {{spillerId:string, verdi:number}[]} oppdateringer
- * @param {ReturnType<import('./batch-helpers.js').lagBatchHjelper>|null} batchHjelper
- *   Valgfri -- sendes inn av kall som allerede bygger en batch (f.eks.
- *   lagreOktResultat), slik at leaderboard-skrivingen havner i SAMME
- *   batch som selve rating-skrivingen, i stedet for et eget
- *   nettverkskall. Uten batchHjelper skrives det direkte (brukt av
- *   enkeltstående kall som manuell rating-redigering).
+ * Ren sammenslåing: nye verdier inn i eksisterende rader, sortert og kappet.
+ * verdi === null fjerner spilleren (f.eks. for få kategorier til allround).
  */
-export async function oppdaterLeaderboardRader(klubbId, fane, oppdateringer, batchHjelper = null) {
-  if (!klubbId || !oppdateringer?.length) return;
-  const ref = doc(db, SAM.LEADERBOARDS, leaderboardDokId(klubbId, fane));
-  let rader;
-  try {
-    const snap = await getDoc(ref);
-    rader = snap.exists() ? (snap.data().rader ?? []) : [];
-  } catch (e) {
-    console.error('[leaderboardRepository] Kunne ikke hente leaderboard før oppdatering:', e);
-    rader = [];
-  }
-
-  const nyeIder = new Set(oppdateringer.map(o => o.spillerId));
-  const uberorte = rader.filter(r => !nyeIder.has(r.spillerId));
-  const sammenslatt = [...uberorte, ...oppdateringer];
-  sammenslatt.sort((a, b) => b.verdi - a.verdi);
-  const nyeRader = sammenslatt.slice(0, MAKS_RADER);
-
-  const data = { klubbId, fane, rader: nyeRader, oppdatert: Date.now() };
-  if (batchHjelper) await batchHjelper.sett(ref, data);
-  else await setDoc(ref, data);
+export function slaSammenRader(rader, oppdateringer) {
+  const berorte = new Set(oppdateringer.map(o => o.spillerId));
+  return [...rader.filter(r => !berorte.has(r.spillerId)), ...oppdateringer.filter(o => o.verdi !== null)]
+    .sort((a, b) => b.verdi - a.verdi)
+    .slice(0, MAKS_RADER);
 }
 
-/** Bekvemmelighetsvariant av oppdaterLeaderboardRader() for kun ÉN spiller (f.eks. manuell rating-redigering). */
-export async function oppdaterLeaderboardRad(klubbId, fane, spillerId, verdi, batchHjelper = null) {
-  return oppdaterLeaderboardRader(klubbId, fane, [{ spillerId, verdi }], batchHjelper);
+/**
+ * Henter radene i ett leaderboard. Tom liste hvis dokumentet ikke finnes
+ * ennå (f.eks. helt ny klubb). Lesefeil kastes videre, slik at en
+ * nettverksfeil ikke vises (og caches) som "ingen ratinger".
+ */
+export async function hentLeaderboard(klubbId, fane) {
+  if (!klubbId) return [];
+  const snap = await getDoc(leaderboardRef(klubbId, fane));
+  return snap.exists() ? (snap.data().rader ?? []) : [];
+}
+
+/**
+ * Oppdaterer én spillers rad (manuell rating-redigering). Transaksjon: en
+ * lesefeil avbryter hele skrivingen i stedet for å tømme listen, og
+ * samtidige endringer kan ikke overskrive hverandre.
+ */
+export async function oppdaterLeaderboardRad(klubbId, fane, spillerId, verdi) {
+  if (!klubbId) return;
+  const ref = leaderboardRef(klubbId, fane);
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(ref);
+    const rader = slaSammenRader(snap.exists() ? (snap.data().rader ?? []) : [], [{ spillerId, verdi }]);
+    tx.set(ref, { klubbId, fane, rader, oppdatert: Date.now() });
+  });
 }
 
 /**
@@ -104,18 +76,18 @@ export async function oppdaterLeaderboardRad(klubbId, fane, spillerId, verdi, ba
  */
 export async function fjernFraLeaderboard(klubbId, fane, spillerId, batchHjelper = null) {
   if (!klubbId) return;
-  const ref = doc(db, SAM.LEADERBOARDS, leaderboardDokId(klubbId, fane));
-  let rader;
+  const ref = leaderboardRef(klubbId, fane);
+  let forrige;
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) return;
-    rader = snap.data().rader ?? [];
+    forrige = snap.data();
   } catch (e) {
     console.error('[leaderboardRepository] Kunne ikke hente leaderboard før fjerning:', e);
     return;
   }
-  const nyeRader = rader.filter(r => r.spillerId !== spillerId);
-  const data = { klubbId, fane, rader: nyeRader, oppdatert: Date.now() };
+  const nyeRader = (forrige.rader ?? []).filter(r => r.spillerId !== spillerId);
+  const data = { ...forrige, klubbId, fane, rader: nyeRader, oppdatert: Date.now() };
   if (batchHjelper) await batchHjelper.sett(ref, data);
   else await setDoc(ref, data);
 }

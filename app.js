@@ -24,13 +24,10 @@ import {
 } from './state.js';
 import { KONKURRANSE_NAVN } from './domain-constants.js';
 
-import { visKonkurranser, IKON } from './screens-competitions.js';
+import { IKON } from './screens-competitions.js';
 import { visRatinglister, oppdaterAdminSynlighetRatingliste } from './screens-ratingLists.js';
 import { visArkiv } from './screens-archive.js';
-// registerPlayers.js kobler seg selv til window.* og importeres
-// transitivt via competitions.js. activeSession.js og registerFinish.js
-// trenger navngitte imports her for gjenoppta-/live-oppdateringslogikken.
-import './screens-registerPlayers.js';
+import { tomAlleCacher } from './cache-helpers.js';
 import { visAktivOkt, oppdaterAktivOktVisning } from './screens-activeSession.js';
 import { visRegistrerSluttbane, oppdaterSluttbaneVisning } from './screens-registerFinish.js';
 import { visOktResultat } from './screens-oktResultat.js';
@@ -47,10 +44,11 @@ import './screens-minUtvikling.js';
 // screens-pamelding.js kobler seg selv til window.* og injiserer UI i
 // hjem-klubb-handlinger -- ingen rekkefølgekrav mot andre screens-import.
 import './screens-pamelding.js';
-// screens-treningsspor.js kobler seg selv til window.* og injiserer sin
-// egen "Ny økt · flere spor"-knapp -- gjenopptaMultiSporOkt hentes ut
-// eksplisitt for bruk i apnePagaendeOkt() under.
-import { gjenopptaMultiSporOkt, visMultiSporResultatFraData } from './screens-treningsspor.js';
+// screens-treningsspor.js eier "Ny økt" (alle økter) og skjermene for
+// økter med flere aktiviteter.
+import {
+  visNyOkt, gjenopptaMultiSporOkt, visMultiSporResultatFraData, oppdaterMultiSporVisning,
+} from './screens-treningsspor.js';
 
 window.pinInput    = pinInput;
 window.bekreftPin  = bekreftPin;
@@ -98,6 +96,7 @@ window.byttKlubb = function (klubbId) {
   if (!erAdminFraForrige) setErAdmin(KLUBBER[klubbId].demo);
 
   oppdaterKlubbUI();
+  oppdaterPagaendeOktUI(null); // forrige klubbs økt gjelder ikke her
   lyttPaaAktivOkt(klubbId, haandterAktivOktEndring);
   visMelding('Klubb valgt: ' + KLUBBER[klubbId].navn);
 };
@@ -172,6 +171,7 @@ function oppdaterAdminUI() {
   if (document.getElementById('skjerm-aktiv-okt')?.classList.contains('active')) oppdaterAktivOktVisning();
   if (document.getElementById('skjerm-registrer-sluttbane')?.classList.contains('active')) oppdaterSluttbaneVisning();
   if (document.getElementById('skjerm-ratinglister')?.classList.contains('active')) oppdaterAdminSynlighetRatingliste();
+  oppdaterMultiSporVisning();
 }
 registrerAdminStatusHook(oppdaterAdminUI);
 
@@ -281,17 +281,20 @@ function oppdaterPagaendeOktUI(data) {
   if (!data) { kort.style.display = 'none'; return; }
 
   kort.style.display = 'flex';
-  const spor = forsteSporData(data);
-  document.getElementById('pagaende-okt-ikon').textContent = IKON[spor.konkurranse] ?? '🏓';
-  document.getElementById('pagaende-okt-navn').textContent = KONKURRANSE_NAVN[spor.konkurranse] ?? spor.konkurranse;
+  // Alle aktivitetene i økten: resultater når den er fullført, ellers spor.
+  const aktiviteter = data.resultater ?? data.sporListe ?? [forsteSporData(data)];
+  document.getElementById('pagaende-okt-ikon').textContent = aktiviteter.length === 1
+    ? (IKON[aktiviteter[0].konkurranse] ?? '🏓') : '🏓';
+  document.getElementById('pagaende-okt-navn').textContent = aktiviteter
+    .map(a => KONKURRANSE_NAVN[a.konkurranse] ?? a.konkurranse).join(' · ');
 
   const badge = document.getElementById('pagaende-okt-badge');
   if (data.status === 'fullfort') {
     document.getElementById('pagaende-okt-sub').textContent = 'Resultat klart';
     if (badge) badge.textContent = 'Ferdig';
   } else {
-    const antall = spor.plasseringer?.length ?? 0;
-    const totalt = spor.deltakerIder?.length ?? 0;
+    const antall = aktiviteter.reduce((sum, a) => sum + (a.plasseringer?.length ?? 0), 0);
+    const totalt = aktiviteter.reduce((sum, a) => sum + (a.deltakerIder?.length ?? 0), 0);
     document.getElementById('pagaende-okt-sub').textContent = antall > 0
       ? `${antall} av ${totalt} plassert`
       : `${totalt} spillere · baner satt opp`;
@@ -299,11 +302,26 @@ function oppdaterPagaendeOktUI(data) {
   }
 }
 
+function erSkjermAktiv(navn) {
+  return !!document.getElementById(`skjerm-${navn}`)?.classList.contains('active');
+}
+
 function haandterAktivOktEndring(data) {
+  const forrige = sisteAktivOktData;
   oppdaterPagaendeOktUI(data);
 
-  const paAktivOktSkjerm = document.getElementById('skjerm-aktiv-okt')?.classList.contains('active');
-  const paSluttbaneSkjerm = document.getElementById('skjerm-registrer-sluttbane')?.classList.contains('active');
+  // En økt er nettopp fullført (eller borte): cachede ratinglister og arkiv
+  // kan være utdaterte, også på enhetene som bare fulgte med.
+  const nettoppFullfort = data?.status === 'fullfort' && forrige?.status !== 'fullfort';
+  if (nettoppFullfort || (forrige && !data)) {
+    tomAlleCacher();
+    if (erSkjermAktiv('ratinglister')) oppdaterAdminSynlighetRatingliste(); // tegner listen på nytt
+  }
+
+  const paSluttbaneSkjerm = erSkjermAktiv('registrer-sluttbane');
+  const paEnkelSkjerm = paSluttbaneSkjerm || erSkjermAktiv('aktiv-okt');
+  const paMultiSkjerm = erSkjermAktiv('treningsspor-aktiv') || erSkjermAktiv('treningsspor-sluttbane');
+  const folgerLive = paEnkelSkjerm || paMultiSkjerm;
 
   if (data?.status === 'fullfort') {
     // Noen fullførte økten -- vis resultatet automatisk for alle som
@@ -312,18 +330,22 @@ function haandterAktivOktEndring(data) {
     // flettInnSpillerNavn() dekker manuelt tillagte spillere, som ikke
     // finnes i players-samlingen (se navnFor() i state.js).
     flettInnSpillerNavn(data.spillerNavn);
-    if (paAktivOktSkjerm || paSluttbaneSkjerm) visOktResultat(data.resultat);
+    if (folgerLive) window.apnePagaendeOkt();
     return;
   }
 
-  // Om noen akkurat nå står og ser på en av de to live-skjermene, hold
-  // visningen oppdatert -- uten å navigere/scrolle (se
-  // oppdaterAktivOktVisning()/oppdaterSluttbaneVisning()).
-  if (!paAktivOktSkjerm && !paSluttbaneSkjerm) return;
+  // Om noen akkurat nå står og ser på en av live-skjermene, hold
+  // visningen oppdatert -- uten å navigere/scrolle.
+  if (!folgerLive) return;
 
   if (data) {
+    // Ny økt av en annen type enn skjermen som vises: åpne riktig skjerm.
+    const erMulti = (data.sporListe?.length ?? 1) > 1;
+    if (erMulti !== paMultiSkjerm) { window.apnePagaendeOkt(); return; }
+
     gjenopprettOktLokalt(data);
-    if (paSluttbaneSkjerm) oppdaterSluttbaneVisning();
+    if (paMultiSkjerm) oppdaterMultiSporVisning();
+    else if (paSluttbaneSkjerm) oppdaterSluttbaneVisning();
     else oppdaterAktivOktVisning();
   } else {
     // Økten forsvant (avbrutt et annet sted, eller resultatskjermen ble
@@ -353,7 +375,15 @@ window.apnePagaendeOkt = function () {
 // ════════════════════════════════════════════════════════
 window.startNyOkt = function () {
   krevAdminMedDemo('Start ny økt', 'Kun admin kan starte en ny økt.', () => {
-    visKonkurranser();
+    // En klubb har kun én økt om gangen. Vis den som pågår i stedet for å
+    // la en ny overskrive den. (startAktivOktISky() i state.js sjekker det
+    // samme på nytt idet økten faktisk startes.)
+    if (sisteAktivOktData && sisteAktivOktData.status !== 'fullfort') {
+      window.apnePagaendeOkt();
+      visMelding('En økt pågår allerede. Fullfør eller avbryt den først.', 'advarsel', 4500);
+      return;
+    }
+    visNyOkt();
   });
 };
 window.visRatinglister = function () { visRatinglister(); };

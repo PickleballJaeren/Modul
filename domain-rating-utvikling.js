@@ -29,7 +29,8 @@ function konkurranserForKategori(kategori) {
 /**
  * @param {Object.<string, number>} ratingerPerKategori -- kategori -> elo,
  *   KUN for kategorier spilleren faktisk har en rating i.
- * @param {number} allround
+ * @param {number|null} allround -- null når spilleren har for få kategorier;
+ *   da sammenlignes det mot snittet av kategoriene hen faktisk har spilt.
  * @returns {{
  *   styrker: {kategori:string, elo:number}[],
  *   potensial: {kategori:string, elo:number} | null,
@@ -37,9 +38,11 @@ function konkurranserForKategori(kategori) {
  * }}
  */
 export function beregnUtvikling(ratingerPerKategori, allround) {
-  const kategorierMedDelta = ALLE_KATEGORIER
-    .filter(k => k in ratingerPerKategori)
-    .map(k => ({ kategori: k, elo: ratingerPerKategori[k], delta: ratingerPerKategori[k] - allround }));
+  const spilte = ALLE_KATEGORIER.filter(k => k in ratingerPerKategori);
+  const grunnlag = allround
+    ?? Math.round(spilte.reduce((s, k) => s + ratingerPerKategori[k], 0) / (spilte.length || 1));
+  const kategorierMedDelta = spilte
+    .map(k => ({ kategori: k, elo: ratingerPerKategori[k], delta: ratingerPerKategori[k] - grunnlag }));
 
   if (kategorierMedDelta.length === 0) {
     return { styrker: [], potensial: null, anbefalteKonkurranser: [] };

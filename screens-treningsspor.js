@@ -1,10 +1,11 @@
 // ════════════════════════════════════════════════════════
-// screens-treningsspor.js — Multi-spor-økt ("treningsspor")
+// screens-treningsspor.js — "Ny økt", og økter med flere aktiviteter
 //
-// Helt PARALLELL flyt til den vanlige enkelt-spor-flyten
-// (competitions/registerPlayers/activeSession/registerFinish/
-// oktResultat), som forblir 100% uendret og upåvirket. Bygger på
-// sporListe-laget i state.js (se kommentaren der).
+// ALLE økter startes her: velg aktivitet(er) og spillere, fordel baner,
+// start. Med ÉN aktivitet overtar deretter de vanlige øktskjermene
+// (activeSession/registerFinish/oktResultat), med banebytte, angre osv.
+// Med FLERE aktiviteter brukes de grupperte skjermene i denne filen.
+// Bygger på sporListe-laget i state.js (se kommentaren der).
 //
 // Skjermene finnes ikke i index.html -- injiseres dynamisk her, samme
 // mønster som screens-skillTests.js/screens-pamelding.js allerede
@@ -17,27 +18,27 @@
 // når de fullføres -- selve lagringen i rating-arkivet er upåvirket.
 // ════════════════════════════════════════════════════════
 
-import { escHtml, naviger, visMelding } from './ui.js';
+import { escHtml, jsArg, naviger, visMelding } from './ui.js';
 import {
-  hentAktivKlubbId, hentSpillerKart, leggTilLokalt, navnFor, hentRatingService,
+  hentAktivKlubbId, hentSpillerKart, leggTilLokalt, navnFor, hentRatingService, hentGjeldendeOktId,
   startFlereSpor, hentSporListe, settStartBanerForSpor,
-  plasserSpillerISpor, alleSporFerdigPlassert, beregnSluttbanerForSpor,
-  lagreAktivOktTilSky, fullforFlereSporISky, slettAktivOktFraSky, nullstillOkt,
+  plasserSpillerISpor, angreSisteePlasseringISpor, alleSporFerdigPlassert, beregnSluttbanerForSpor,
+  startAktivOktISky, lagreAktivOktTilSky, fullforFlereSporISky, slettAktivOktFraSky, nullstillOkt,
+  OktPagarFeil,
 } from './state.js';
 import { db, SAM, doc, setDoc, serverTimestamp } from './firebase.js';
 import {
   ALLE_KONKURRANSER, KONKURRANSE_NAVN, KONKURRANSE_TIL_KATEGORI,
-  RATINGKATEGORI_NAVN, kategoriForKonkurranse, STARTRATING,
+  RATINGKATEGORI_NAVN, ANTALL_BANER_MAKS,
 } from './domain-constants.js';
 import { IKON } from './screens-competitions.js';
-import { genererBaner as genererBanerRent } from './domain-rating-courtAssignment.js';
-import { lagFirestoreRatingRepository } from './domain-repository-firestoreRatingRepository.js';
 import { lagFirestorePameldingRepository } from './domain-repository-firestorePameldingRepository.js';
 import { getErAdmin } from './admin.js';
+import { tomAlleCacher } from './cache-helpers.js';
+import { visAktivOkt } from './screens-activeSession.js';
 import { bevegelseBadge } from './screens-registerFinish.js';
 import { apneSlettBekreft } from './screens-ratingLists.js';
 
-const ratingRepoLesing = lagFirestoreRatingRepository(); // egen instans, kun til lesing under banegenerering
 const pameldingRepo = lagFirestorePameldingRepository();
 
 // ── Lokal wizard-tilstand (før "Start økt" trykkes) ────────────────
@@ -59,14 +60,6 @@ function erSpillerValgtAnnetSted(spillerId, unntattIndeks) {
   return sporOppsett.findIndex((s, i) => i !== unntattIndeks && s.deltakerIder.has(spillerId));
 }
 
-async function hentRatingForSpillereISpor(spillerIder, konkurranse) {
-  const kategori = kategoriForKonkurranse(konkurranse);
-  return Promise.all(spillerIder.map(async id => {
-    const rating = await ratingRepoLesing.hentRatingForKategori(id, kategori);
-    return { spillerId: id, rating: rating?.elo ?? STARTRATING };
-  }));
-}
-
 // ════════════════════════════════════════════════════════
 // SKJERMER — injisert dynamisk, samme app-header/scroll-omrade-mønster
 // som resten av index.html allerede bruker.
@@ -78,7 +71,11 @@ function sikreSkjermer() {
     <div id="skjerm-treningsspor-oppsett" class="screen">
       <div class="app-header">
         <button class="tilbake-btn" onclick="naviger('hjem')">←</button>
-        <div style="flex:1"><div class="app-name">Ny økt · flere aktiviteter</div><div class="app-sub">Velg aktiviteter og spillere</div></div>
+        <div style="flex:1"><div class="app-name">Ny økt</div><div class="app-sub">Velg aktivitet og spillere</div></div>
+        <div class="header-teller" id="treningsspor-oppsett-teller">0 valgt</div>
+      </div>
+      <div style="padding:12px 16px;border-bottom:1px solid var(--border);background:var(--navy)">
+        <button class="knapp knapp-primaer" onclick="window.gaTilBanefordeling()">Neste: fordel baner</button>
       </div>
       <div class="scroll-omrade"><div id="treningsspor-oppsett-innhold"></div></div>
     </div>
@@ -123,7 +120,8 @@ function sikreSkjermer() {
 // STEG 1 — velg spor og spillere
 // ════════════════════════════════════════════════════════
 
-window.apneNyOktFlereSpor = async function () {
+/** Åpner "Ny økt". Kalt fra window.startNyOkt() i app.js, som har sjekket PIN og pågående økt. */
+export async function visNyOkt() {
   sikreSkjermer();
   nullstillWizard();
   naviger('treningsspor-oppsett');
@@ -134,7 +132,7 @@ window.apneNyOktFlereSpor = async function () {
   lokalSpillerKart = await hentSpillerKart();
   await forhandsutfyllFraPamelding();
   tegnOppsett();
-};
+}
 
 /** Forhåndsutfyller spor-valg fra en ÅPEN påmeldingsrunde, om noen finnes. En lukket
  * runde (f.eks. fra en tidligere, allerede avsluttet økt) skal IKKE forhåndsutfylles. */
@@ -159,10 +157,9 @@ async function forhandsutfyllFraPamelding() {
 function tegnOppsett() {
   const container = document.getElementById('treningsspor-oppsett-innhold');
   const seksjoner = ALLE_KONKURRANSER.map((k, i) => byggSporSeksjon(k, i)).join('');
-  container.innerHTML = `
-    ${seksjoner}
-    <button class="knapp knapp-primaer" style="width:100%;margin-top:8px" onclick="window.gaTilBanefordeling()">Neste: fordel baner</button>
-  `;
+  container.innerHTML = seksjoner;
+  const antallValgt = sporOppsett.reduce((sum, s) => sum + s.deltakerIder.size, 0);
+  document.getElementById('treningsspor-oppsett-teller').textContent = `${antallValgt} valgt`;
 }
 
 function byggSporSeksjon(konkurranse, indeks) {
@@ -185,7 +182,7 @@ function byggSporSeksjon(konkurranse, indeks) {
             </div>`;
         }
         return `
-          <div class="sl-spillervelger-rad${valgtHer ? ' valgt' : ''}" onclick="window.veksleSpillerISpor(${indeks},'${id}')">
+          <div class="sl-spillervelger-rad${valgtHer ? ' valgt' : ''}" onclick="window.veksleSpillerISpor(${indeks},${jsArg(id)})">
             <span>${escHtml(navn)}</span>
             ${valgtHer ? '' : '<span style="color:var(--muted2);font-size:16px">+</span>'}
           </div>`;
@@ -227,11 +224,21 @@ window.veksleSpillerISpor = function (indeks, spillerId) {
   tegnOppsett();
 };
 
+/**
+ * Lager dokument-id for en manuelt tillagt spiller. Kun bokstaver, tall og
+ * _ fra navnet: en skråstrek ville gitt en ugyldig Firestore-sti og stoppet
+ * hele økten. Selve navnet lagres uendret i navn-feltet.
+ */
+function lagManuellSpillerId(navn) {
+  const del = navn.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
+  return `manuell_${del || 'spiller'}_${Date.now()}`;
+}
+
 window.leggTilManuellISpor = function (indeks) {
   const input = document.getElementById(`treningsspor-manuell-${indeks}`);
   const navn = input.value.trim();
   if (!navn) return;
-  const id = `manuell_${navn.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}`;
+  const id = lagManuellSpillerId(navn);
   lokalSpillerKart.set(id, navn);
   leggTilLokalt(id, navn);
   sporOppsett[indeks].deltakerIder.add(id);
@@ -250,6 +257,14 @@ window.leggTilManuellISpor = function (indeks) {
 // ════════════════════════════════════════════════════════
 
 window.gaTilBanefordeling = function () {
+  // Én enkelt spiller kan ikke spille alene -- si fra, i stedet for å
+  // droppe aktiviteten (og spilleren) uten varsel.
+  const medEn = sporOppsett.findIndex(s => s.deltakerIder.size === 1);
+  if (medEn !== -1) {
+    visMelding(`${KONKURRANSE_NAVN[ALLE_KONKURRANSER[medEn]]} trenger minst 2 spillere`, 'advarsel');
+    return;
+  }
+
   aktiveSporForBaner = sporOppsett
     .map((s, i) => ({ deltakerIder: [...s.deltakerIder], indeks: i, konkurranse: ALLE_KONKURRANSER[i] }))
     .filter(s => s.deltakerIder.length >= 2);
@@ -262,20 +277,30 @@ window.gaTilBanefordeling = function () {
   naviger('treningsspor-baner');
 };
 
+/** Så mange baner som trengs for to spillere per bane, innenfor maks. */
+function standardBaner(spor) {
+  return Math.min(Math.ceil(spor.deltakerIder.length / 2), ANTALL_BANER_MAKS);
+}
+
+function lesAntallBaner(spor) {
+  const antall = Math.floor(Number(document.getElementById(`tsm-banetall-${spor.indeks}`)?.value));
+  return antall >= 1 ? antall : standardBaner(spor);
+}
+
 function tegnBanefordeling() {
   const container = document.getElementById('treningsspor-baner-innhold');
-  const defaultTotal = aktiveSporForBaner.reduce((s, spor) => s + Math.ceil(spor.deltakerIder.length / 2), 0);
+  const defaultTotal = aktiveSporForBaner.reduce((s, spor) => s + standardBaner(spor), 0);
 
   const raderHtml = aktiveSporForBaner.map(spor => {
     const kategori = KONKURRANSE_TIL_KATEGORI[spor.konkurranse];
-    const defaultBaner = Math.ceil(spor.deltakerIder.length / 2);
+    const defaultBaner = standardBaner(spor);
     return `
       <div style="display:flex;align-items:center;gap:8px;background:#0b1626;border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px">
         <span class="kat-tag kat-${kategori}">${escHtml(RATINGKATEGORI_NAVN[kategori])}</span>
         <span style="font-size:13px;flex:1">${escHtml(KONKURRANSE_NAVN[spor.konkurranse])} · ${spor.deltakerIder.length} spillere</span>
         <input type="number" min="1" id="tsm-banetall-${spor.indeks}" value="${defaultBaner}"
                oninput="window.oppdaterBanefordelingsvarsel()"
-               style="width:52px;text-align:center;font-family:'DM Mono',monospace">
+               style="width:60px;padding:12px 4px;text-align:center;font-family:'DM Mono',monospace">
         <span style="font-size:11px;color:var(--muted)">baner</span>
       </div>`;
   }).join('');
@@ -285,7 +310,7 @@ function tegnBanefordeling() {
       <span style="font-size:13px;color:var(--muted2)">Tilgjengelige baner totalt</span>
       <input type="number" min="1" id="tsm-total" value="${defaultTotal}"
              oninput="window.oppdaterBanefordelingsvarsel()"
-             style="width:52px;text-align:center;font-family:'DM Mono',monospace">
+             style="width:60px;padding:12px 4px;text-align:center;font-family:'DM Mono',monospace">
     </div>
     ${raderHtml}
     <div id="tsm-varsel"></div>
@@ -296,39 +321,48 @@ function tegnBanefordeling() {
 
 window.oppdaterBanefordelingsvarsel = function () {
   const total = Number(document.getElementById('tsm-total')?.value) || 0;
-  const sum = aktiveSporForBaner.reduce((s, spor) => s + (Number(document.getElementById(`tsm-banetall-${spor.indeks}`)?.value) || 0), 0);
+  const sum = aktiveSporForBaner.reduce((s, spor) => s + lesAntallBaner(spor), 0);
   const varsel = document.getElementById('tsm-varsel');
   if (!varsel) return;
-  varsel.innerHTML = sum > total
+
+  // Færre baner enn to per bane krever: alle får plass, men noen må rullere.
+  const rullering = aktiveSporForBaner
+    .filter(spor => lesAntallBaner(spor) * 2 < spor.deltakerIder.length)
+    .map(spor => {
+      const antall = lesAntallBaner(spor);
+      return `<div class="sl-regel-boks" style="margin:8px 0 0">${escHtml(KONKURRANSE_NAVN[spor.konkurranse])}: ${spor.deltakerIder.length} spillere på ${antall} ${antall === 1 ? 'bane' : 'baner'} gir inntil ${Math.ceil(spor.deltakerIder.length / antall)} per bane. De rullerer på banen.</div>`;
+    }).join('');
+
+  varsel.innerHTML = (sum > total
     ? `<div style="background:rgba(249,115,22,.1);border:1px solid rgba(249,115,22,.3);border-radius:10px;padding:8px 10px;font-size:12px;color:#fb923c;margin-top:4px">
          Trenger ${sum} baner, kun ${total} tilgjengelig. Juster antall baner per spor manuelt over.
        </div>`
-    : '';
+    : '') + rullering;
 };
 
 // ════════════════════════════════════════════════════════
 // GENERERING — banefordeling per spor, forskjøvet banenummerering
 // ════════════════════════════════════════════════════════
 
-async function genererOgStartMultiSporOkt(sporValg) {
-  startFlereSpor(sporValg.map(s => ({ konkurranse: s.konkurranse, deltakerIder: s.deltakerIder })));
+async function genererOgStartOkt(sporValg) {
+  const ratingService = hentRatingService();
+  const banerPerSpor = await Promise.all(
+    sporValg.map(s => ratingService.genererBaner(s.konkurranse, s.deltakerIder, s.antallBaner)),
+  );
 
+  startFlereSpor(sporValg);
   let baneOffset = 0;
-  for (let i = 0; i < sporValg.length; i++) {
-    const s = sporValg[i];
-    const spillereMedRating = await hentRatingForSpillereISpor(s.deltakerIder, s.konkurranse);
-    const baner = genererBanerRent(spillereMedRating, s.antallBaner);
-    const forskjovet = baner.map(b => ({ ...b, baneNr: b.baneNr + baneOffset }));
-    settStartBanerForSpor(i, forskjovet);
-    baneOffset += forskjovet.length;
-  }
+  banerPerSpor.forEach((baner, i) => {
+    settStartBanerForSpor(i, baner.map(b => ({ ...b, baneNr: b.baneNr + baneOffset })));
+    baneOffset += baner.length;
+  });
 }
 
 window.startMultiSporOkt = async function () {
   const sporValg = aktiveSporForBaner.map(s => ({
     konkurranse: s.konkurranse,
     deltakerIder: s.deltakerIder,
-    antallBaner: Number(document.getElementById(`tsm-banetall-${s.indeks}`)?.value) || Math.ceil(s.deltakerIder.length / 2),
+    antallBaner: lesAntallBaner(s),
   }));
 
   const knapp = document.getElementById('treningsspor-start-knapp');
@@ -336,13 +370,27 @@ window.startMultiSporOkt = async function () {
   knapp.textContent = 'Genererer…';
 
   try {
-    await genererOgStartMultiSporOkt(sporValg);
-    tegnAktivMultiSpor();
-    naviger('treningsspor-aktiv');
-    lagreAktivOktTilSky().catch(e => {
+    await genererOgStartOkt(sporValg);
+    try {
+      await startAktivOktISky();
+    } catch (e) {
+      if (e instanceof OktPagarFeil) {
+        nullstillOkt();
+        visMelding('En annen økt er allerede i gang. Fullfør eller avbryt den først.', 'advarsel', 4500);
+        naviger('hjem');
+        return;
+      }
+      // Økten kan kjøres lokalt selv om delingen feilet.
       console.error('[treningsspor] Kunne ikke dele økten med andre enheter:', e);
       visMelding('Kunne ikke dele økten med andre enheter (ingen nett?)', 'advarsel');
-    });
+    }
+
+    if (sporValg.length === 1) {
+      await visAktivOkt();
+    } else {
+      tegnAktivMultiSpor();
+      naviger('treningsspor-aktiv');
+    }
   } catch (e) {
     console.error('[treningsspor] Kunne ikke generere baner:', e);
     visMelding('Noe gikk galt ved generering av baner', 'feil');
@@ -402,8 +450,8 @@ window.avbrytMultiSporOkt = function () {
       'Avbryte økten?',
       'Økten avsluttes uten at resultater lagres, for alle aktiviteter, og forsvinner for alle som følger den. Dette kan ikke angres.',
       async () => {
+        await slettAktivOktFraSky(hentGjeldendeOktId());
         nullstillOkt();
-        await slettAktivOktFraSky();
         naviger('hjem');
       },
       'Økten ble avbrutt',
@@ -433,7 +481,7 @@ function tegnSluttregistreringMultiSpor() {
       const erPlassert = spor.plasseringer.includes(id);
       if (!erPlassert) {
         return erAdmin ? `
-          <div class="sl-spillervelger-rad" onclick="window.plasserMultiSpor(${sporIndeks},'${id}')">
+          <div class="sl-spillervelger-rad" onclick="window.plasserMultiSpor(${sporIndeks},${jsArg(id)})">
             <span>${escHtml(hentNavnLokal(id))}</span>
             <span style="color:var(--muted2);font-size:16px">+</span>
           </div>` : `
@@ -451,12 +499,18 @@ function tegnSluttregistreringMultiSpor() {
         </div>`;
     }).join('');
 
+    // Angre gjelder hver aktivitet for seg, siden de registreres uavhengig.
+    const angreHtml = erAdmin && spor.plasseringer.length
+      ? `<button class="knapp knapp-omriss" style="margin-bottom:8px" onclick="window.angreSisteMultiSpor(${sporIndeks})">↩ Angre siste</button>`
+      : '';
+
     return `
       <div style="margin-bottom:16px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
           <span class="kat-tag kat-${kategori}">${escHtml(RATINGKATEGORI_NAVN[kategori])}</span>
           <span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px">${escHtml(KONKURRANSE_NAVN[spor.konkurranse])}</span>
         </div>
+        ${angreHtml}
         <div class="sl-spillervelger-treff" style="max-height:none">${raderHtml}</div>
       </div>`;
   }).join('');
@@ -481,6 +535,14 @@ window.plasserMultiSpor = function (sporIndeks, spillerId) {
   });
 };
 
+window.angreSisteMultiSpor = function (sporIndeks) {
+  window.krevAdmin('Angre', 'Bekreft med PIN for å angre siste registrering.', () => {
+    angreSisteePlasseringISpor(sporIndeks);
+    tegnSluttregistreringMultiSpor();
+    lagreAktivOktTilSky().catch(e => console.error('[treningsspor] Kunne ikke synkronisere:', e));
+  });
+};
+
 window.fullforMultiSporOkt = function () {
   window.krevAdmin('Fullfør økt', 'Bekreft med PIN for å lagre resultatet.', utforFullforingMultiSpor);
 };
@@ -492,14 +554,11 @@ async function utforFullforingMultiSpor() {
   container.innerHTML = '<div class="laster"><span class="laster-snurr"></span>Lagrer økt…</div>';
 
   try {
-    const resultater = [];
-    for (let i = 0; i < sporListe.length; i++) {
-      const spor = sporListe[i];
-      const sluttbaner = beregnSluttbanerForSpor(i);
-      const resultat = await ratingService.beregnOktResultat(spor.konkurranse, spor.startBaner, sluttbaner);
-      await ratingService.fullforOkt(resultat, hentAktivKlubbId());
-      resultater.push(resultat);
-    }
+    const beregnet = await Promise.all(sporListe.map((spor, i) =>
+      ratingService.beregnOktResultat(spor.konkurranse, spor.startBaner, beregnSluttbanerForSpor(i), spor.oktId)));
+    // Alle aktivitetene lagres samlet: enten alt eller ingenting.
+    const resultater = await ratingService.fullforOkter(beregnet, hentAktivKlubbId());
+    tomAlleCacher(); // ratinglister og arkiv er nå utdaterte
 
     fullforFlereSporISky(resultater).catch(e => console.error('[treningsspor] Kunne ikke dele resultatet:', e));
     visMelding('Økt fullført og lagret i arkivet');
@@ -517,7 +576,10 @@ async function utforFullforingMultiSpor() {
 // STEG 5 — kombinert resultat, alle spor
 // ════════════════════════════════════════════════════════
 
+let vistOktId = null; // økten som vises -- "Ferdig" skal kun rydde bort DENNE
+
 function tegnResultatMultiSpor(resultater) {
+  vistOktId = resultater[0]?.oktId ?? null;
   const container = document.getElementById('treningsspor-resultat-innhold');
 
   const seksjoner = resultater.map(resultat => {
@@ -552,7 +614,7 @@ function tegnResultatMultiSpor(resultater) {
 }
 
 window.lukkMultiSporResultat = function () {
-  slettAktivOktFraSky().catch(e => console.error('[treningsspor] Kunne ikke rydde bort delt økt:', e));
+  slettAktivOktFraSky(vistOktId).catch(e => console.error('[treningsspor] Kunne ikke rydde bort delt økt:', e));
   naviger('hjem');
 };
 
@@ -575,51 +637,15 @@ export function gjenopptaMultiSporOkt() {
   }
 }
 
+/** Tegner åpen flerspor-skjerm på nytt uten å navigere -- når økten er endret fra en annen enhet. */
+export function oppdaterMultiSporVisning() {
+  if (document.getElementById('skjerm-treningsspor-sluttbane')?.classList.contains('active')) tegnSluttregistreringMultiSpor();
+  else if (document.getElementById('skjerm-treningsspor-aktiv')?.classList.contains('active')) tegnAktivMultiSpor();
+}
+
 /** Viser resultatskjermen direkte fra rå, lagret data (uten å gå via en fullført lokal beregning). */
 export function visMultiSporResultatFraData(resultater) {
   sikreSkjermer();
   tegnResultatMultiSpor(resultater);
   naviger('treningsspor-resultat');
 }
-
-// ════════════════════════════════════════════════════════
-// INNGANGSKNAPP PÅ HJEMSKJERMEN
-// Samme trygge oppdaterings-mønster som screens-pamelding.js: lytt på
-// klubb-velger og "load", ikke på window.byttKlubb direkte (som ikke
-// finnes ennå når denne modulen lastes -- se forklaringen i
-// screens-pamelding.js).
-// ════════════════════════════════════════════════════════
-
-function sikreKnapp() {
-  const wrapper = document.getElementById('hjem-klubb-handlinger');
-  if (!wrapper || document.getElementById('treningsspor-ny-okt-btn')) return;
-  const startKnapp = document.getElementById('hjem-start-okt-btn');
-  const knappHtml = `
-    <button class="knapp knapp-omriss" id="treningsspor-ny-okt-btn" style="width:100%;display:none" onclick="window.apneNyOktFlereSpor()">
-      Ny økt · flere aktiviteter
-    </button>`;
-  if (startKnapp) startKnapp.insertAdjacentHTML('afterend', knappHtml);
-  else wrapper.insertAdjacentHTML('afterbegin', knappHtml);
-}
-
-function oppdaterKnappSynlighet() {
-  const knapp = document.getElementById('treningsspor-ny-okt-btn');
-  if (!knapp) return;
-  knapp.style.display = getErAdmin() ? 'block' : 'none';
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  sikreKnapp();
-  oppdaterKnappSynlighet();
-
-  const opprinneligApneAdminLas = window.apneAdminLas;
-  if (typeof opprinneligApneAdminLas === 'function') {
-    window.apneAdminLas = function (...args) {
-      const resultat = opprinneligApneAdminLas(...args);
-      setTimeout(oppdaterKnappSynlighet, 300);
-      return resultat;
-    };
-  }
-});
-document.getElementById('klubb-velger')?.addEventListener('change', () => setTimeout(oppdaterKnappSynlighet, 300));
-window.addEventListener('load', () => setTimeout(oppdaterKnappSynlighet, 300));

@@ -9,13 +9,18 @@
 // Repository-kontrakt (IRatingRepository) forventet av denne servicen:
 //   hentRatingForKategori(spillerId, kategori)        -> { elo, historikk } | null
 //   hentFremgangForKonkurranse(spillerId, konkurranse) -> { treningsAntall, status } | null
-//   lagreOktResultat(oktResultat, klubbId)             -> Promise<void>
-//   lagreAllround(spillerId, allroundVerdi, klubbId)   -> Promise<void>
+//   lagreOktResultater(oktResultater, klubbId)         -> Promise<oktResultat[]>
+//     Alt eller ingenting, og trygg å gjenta: en økt som allerede er lagret
+//     (samme oktId) telles ikke på nytt, og det LAGREDE resultatet returneres.
 //   lagreAllroundFlere(oppdateringer, klubbId)         -> Promise<void>
-//     der oppdateringer = {spillerId, allroundVerdi}[]
+//     der oppdateringer = {spillerId, allroundVerdi: number|null}[]
+//   hentAllroundLeaderboard(klubbId)                   -> dokumentdata | null
+//   erstattAllroundLeaderboard(klubbId, rader, forrigeOppdatert) -> Promise<void>
 // ════════════════════════════════════════════════════════
 
-import { STARTRATING, kategoriForKonkurranse, ALLE_KATEGORIER } from './domain-constants.js';
+import {
+  STARTRATING, kategoriForKonkurranse, ALLE_KATEGORIER, MIN_KATEGORIER_ALLROUND,
+} from './domain-constants.js';
 
 export function lagRatingService({
   algoritme,            // pairwiseAverageElo.beregnRatingEndringer
@@ -33,11 +38,14 @@ export function lagRatingService({
     return par;
   }
 
-  /** Steg 1: genererer baneoppsett før en økt, basert på gjeldende rating i kategorien. */
-  async function genererBaner(konkurranse, deltakerIder) {
+  /**
+   * Steg 1: genererer baneoppsett før en økt, basert på gjeldende rating i
+   * kategorien. antallBaner er valgfri (standard: så mange som trengs).
+   */
+  async function genererBaner(konkurranse, deltakerIder, antallBaner) {
     const kategori = kategoriForKonkurranse(konkurranse);
     const spillereMedRating = await hentRatingForSpillere(deltakerIder, kategori);
-    return baneStrategi.genererBaner(spillereMedRating);
+    return baneStrategi.genererBaner(spillereMedRating, antallBaner);
   }
 
   /**
@@ -46,8 +54,9 @@ export function lagRatingService({
    * @param {string} konkurranse
    * @param {Array<{baneNr:number, spillerIder:string[]}>} startBaner
    * @param {Map<string, number>} sluttbaner  -- spillerId -> baneNr
+   * @param {string} oktId -- øktens faste id, gjør lagringen trygg å gjenta
    */
-  async function beregnOktResultat(konkurranse, startBaner, sluttbaner) {
+  async function beregnOktResultat(konkurranse, startBaner, sluttbaner, oktId) {
     const kategori = kategoriForKonkurranse(konkurranse);
     const spillerIder = [...sluttbaner.keys()];
 
@@ -91,10 +100,10 @@ export function lagRatingService({
       };
     });
 
-    return { konkurranse, kategori, resultatPerSpiller };
+    return { oktId, konkurranse, kategori, resultatPerSpiller };
   }
 
-  /** Ren beregning (ingen lagring) -- delt av oppdaterAllround() og fullforOkt() under. */
+  /** Ren beregning (ingen lagring). null når spilleren har for få kategorier. */
   async function beregnAllroundVerdi(spillerId) {
     const ratingerPerKategori = {};
 
@@ -114,24 +123,54 @@ export function lagRatingService({
   }
 
   /**
-   * Steg 3: lagrer økten og oppdaterer alt som avhenger av den, inkl.
-   * allround. @param {string} klubbId -- se lagreOktResultat() i
-   * repositoryet for hvorfor dette nå er påkrevd.
+   * Steg 3: lagrer én eller flere aktiviteter fra samme økt, og oppdaterer
+   * allround for alle deltakerne. Trygg å kalle på nytt etter en feil: det
+   * som allerede er lagret telles ikke igjen, og allround regnes alltid ut
+   * fra gjeldende kategori-ratinger.
+   * @returns {Promise<object[]>} resultatene slik de faktisk er lagret
    */
-  async function fullforOkt(oktResultat, klubbId) {
-    await repository.lagreOktResultat(oktResultat, klubbId);
+  async function fullforOkter(oktResultater, klubbId) {
+    const lagrede = await repository.lagreOktResultater(oktResultater, klubbId);
 
-    const beroerteSpillere = oktResultat.resultatPerSpiller.map(r => r.spillerId);
-    // Regn ut allround for ALLE berørte spillere parallelt (kun lesing,
-    // ingen skriving her ennå -- trygt å parallellisere). Selve lagringen
-    // skjer samlet rett under, via lagreAllroundFlere() -- IKKE ved å
-    // kalle oppdaterAllround() i en løkke, som ville gitt N separate
-    // lesing+skriving-runder mot samme leaderboard-dokument og latt de
-    // fleste av dem overskrive hverandre (se forklaring i
-    // leaderboardRepository.js).
+    const beroerteSpillere = [...new Set(lagrede.flatMap(o => o.resultatPerSpiller.map(r => r.spillerId)))];
     const verdier = await Promise.all(beroerteSpillere.map(beregnAllroundVerdi));
-    const oppdateringer = beroerteSpillere.map((spillerId, i) => ({ spillerId, allroundVerdi: verdier[i] }));
-    await repository.lagreAllroundFlere(oppdateringer, klubbId);
+    await repository.lagreAllroundFlere(
+      beroerteSpillere.map((spillerId, i) => ({ spillerId, allroundVerdi: verdier[i] })),
+      klubbId,
+    );
+    return lagrede;
+  }
+
+  /** Som fullforOkter(), for én aktivitet. */
+  async function fullforOkt(oktResultat, klubbId) {
+    const [lagret] = await fullforOkter([oktResultat], klubbId);
+    return lagret;
+  }
+
+  /**
+   * Allround-listen for en klubb. Lister laget før kravet om minst
+   * MIN_KATEGORIER_ALLROUND kategorier mangler merket minKategorier, og
+   * regnes da ut på nytt fra kategori-ratingene ÉN gang -- ingen manuell
+   * migrering nødvendig.
+   */
+  async function hentAllroundListe(klubbId, spillerIder) {
+    const dok = await repository.hentAllroundLeaderboard(klubbId);
+    if (!dok) return [];
+    const gamle = dok.rader ?? [];
+    if (dok.minKategorier === MIN_KATEGORIER_ALLROUND) return gamle;
+
+    const ider = [...new Set([...gamle.map(r => r.spillerId), ...spillerIder])];
+    const verdier = await Promise.all(ider.map(beregnAllroundVerdi));
+    const rader = ider
+      .map((spillerId, i) => ({ spillerId, verdi: verdier[i] }))
+      .filter(r => r.verdi !== null)
+      .sort((a, b) => b.verdi - a.verdi);
+    try {
+      await repository.erstattAllroundLeaderboard(klubbId, rader, dok.oppdatert ?? null);
+    } catch (e) {
+      console.warn('[ratingService] Kunne ikke lagre oppdatert allround-liste:', e?.message);
+    }
+    return rader;
   }
 
   /**
@@ -141,9 +180,9 @@ export function lagRatingService({
    */
   async function oppdaterAllround(spillerId, klubbId) {
     const allround = await beregnAllroundVerdi(spillerId);
-    await repository.lagreAllround(spillerId, allround, klubbId);
+    await repository.lagreAllroundFlere([{ spillerId, allroundVerdi: allround }], klubbId);
     return allround;
   }
 
-  return { genererBaner, beregnOktResultat, fullforOkt, oppdaterAllround };
+  return { genererBaner, beregnOktResultat, fullforOkt, fullforOkter, oppdaterAllround, hentAllroundListe };
 }

@@ -4,10 +4,10 @@
 // flytter seg fysisk mellom baner uten at appen involveres underveis.
 // ════════════════════════════════════════════════════════
 
-import { escHtml, naviger, visMelding } from './ui.js';
+import { escHtml, jsArg, naviger, visMelding } from './ui.js';
 import {
   hentOkt, nullstillOkt, lagreAktivOktTilSky, slettAktivOktFraSky, hentSpillerKart,
-  byttSpillerePaBane,
+  byttSpillerePaBane, hentGjeldendeOktId,
 } from './state.js';
 import { getErAdmin } from './admin.js';
 import { KONKURRANSE_NAVN } from './domain-constants.js';
@@ -66,7 +66,7 @@ function tegnAktivOkt() {
         ${bane.spillerIder.map(id => {
           const erKlikkbar = erAdmin && redigeringsModus;
           const erValgt = redigeringsModus && valgtSpillerId === id;
-          return `<div class="bane-navn${erValgt ? ' bane-navn-valgt' : ''}"${erKlikkbar ? ` style="cursor:pointer" onclick="window.velgSpillerForBytte('${id}')"` : ''}>${escHtml(hentSpillerNavn(id))}</div>`;
+          return `<div class="bane-navn${erValgt ? ' bane-navn-valgt' : ''}"${erKlikkbar ? ` style="cursor:pointer" onclick="window.velgSpillerForBytte(${jsArg(id)})"` : ''}>${escHtml(hentSpillerNavn(id))}</div>`;
         }).join('')}
       </div>
     </div>
@@ -135,8 +135,8 @@ export function avbrytOkt() {
       'Avbryte økten?',
       'Økten avsluttes uten at resultater lagres, og forsvinner for alle som følger den. Dette kan ikke angres.',
       async () => {
+        await slettAktivOktFraSky(hentGjeldendeOktId());
         nullstillOkt();
-        await slettAktivOktFraSky();
         naviger('hjem');
       },
       'Økten ble avbrutt',

@@ -16,7 +16,7 @@ import { KONKURRANSE_NAVN } from './domain-constants.js';
 
 // Samme emoji-sett som IKON i screens-competitions.js -- duplisert
 // bevisst i stedet for importert, siden denne siden ikke skal dra med
-// seg noen avhengighet til app.js-siden av appen (window.velgKonkurranse
+// seg noen avhengighet til app.js-siden av appen (naviger()
 // osv.). Hold i sync manuelt om nye konkurranser legges til.
 const IKON = {
   dink_volley:      '🎯',
@@ -55,11 +55,23 @@ function bevegelseBadge(startBaneNr, sluttBaneNr) {
   return `<span class="beveg-badge beveg-ned">▼${Math.abs(diff)}</span>`;
 }
 
-// Speiler forsteSporData() i state.js -- duplisert bevisst, samme grunn
-// som resten av filens dupliserte hjelpere (se toppkommentaren): denne
-// siden skal aldri dra med seg en avhengighet til state.js.
-function forsteSpor(data) {
-  return data?.sporListe?.[0] ?? data ?? {};
+// Alle aktivitetene i økten. Faller tilbake til det gamle, flate formatet
+// (samme sikkerhetsnett som gjenopprettOktLokalt() i state.js).
+function alleSpor(data) {
+  return data.sporListe?.length ? data.sporListe : [data];
+}
+
+function alleResultater(data) {
+  return data.resultater ?? (data.resultat ? [data.resultat] : []);
+}
+
+function aktivitetNavn(konkurranse) {
+  return `${escHtml(IKON[konkurranse] ?? '🏓')} ${escHtml(KONKURRANSE_NAVN[konkurranse] ?? konkurranse ?? '')}`;
+}
+
+/** Sidetittel: aktivitetens navn, eller antallet når økten har flere. */
+function tittelFor(liste) {
+  return liste.length === 1 ? aktivitetNavn(liste[0].konkurranse) : `🏓 ${liste.length} aktiviteter`;
 }
 
 const params = new URLSearchParams(location.search);
@@ -109,31 +121,35 @@ function tegnIngenAktiv() {
   `;
 }
 
-function tegnAktiv(data) {
-  const spor = forsteSpor(data);
-  const baner = spor.startBaner ?? [];
+function byggBaneliste(spor, spillerNavn, visNavn) {
   const antallPlassert = spor.plasseringer?.length ?? 0;
-  container.innerHTML = `
-    <div class="live-header">
-      <div class="live-klubb">${escHtml(klubbNavn)}</div>
-      <div class="live-tittel">${escHtml(IKON[spor.konkurranse] ?? '🏓')} ${escHtml(KONKURRANSE_NAVN[spor.konkurranse] ?? spor.konkurranse)}</div>
-      <div class="live-badge live-badge-aktiv"><span class="live-prikk"></span> Aktiv nå</div>
-    </div>
-    <div class="seksjon-etikett">Baneliste${antallPlassert ? ` · ${antallPlassert} av ${spor.deltakerIder?.length ?? '?'} ferdig` : ''}</div>
-    ${baner.map(bane => `
+  const etikett = visNavn ? aktivitetNavn(spor.konkurranse) : 'Baneliste';
+  return `
+    <div class="seksjon-etikett"${visNavn ? ' style="margin-top:20px"' : ''}>${etikett}${antallPlassert ? ` · ${antallPlassert} av ${spor.deltakerIder?.length ?? '?'} ferdig` : ''}</div>
+    ${(spor.startBaner ?? []).map(bane => `
       <div class="bane-rad">
         <span class="bane-nr">${String(bane.baneNr).padStart(2, '0')}</span>
         <div style="flex:1;min-width:0">
-          ${bane.spillerIder.map(id => `<div class="bane-navn">${escHtml(navnFor(id, data.spillerNavn))}</div>`).join('')}
+          ${bane.spillerIder.map(id => `<div class="bane-navn">${escHtml(navnFor(id, spillerNavn))}</div>`).join('')}
         </div>
       </div>
-    `).join('')}
+    `).join('')}`;
+}
+
+function tegnAktiv(data) {
+  const sporListe = alleSpor(data);
+  container.innerHTML = `
+    <div class="live-header">
+      <div class="live-klubb">${escHtml(klubbNavn)}</div>
+      <div class="live-tittel">${tittelFor(sporListe)}</div>
+      <div class="live-badge live-badge-aktiv"><span class="live-prikk"></span> Aktiv nå</div>
+    </div>
+    ${sporListe.map(spor => byggBaneliste(spor, data.spillerNavn, sporListe.length > 1)).join('')}
     <div class="live-fotnote"><span class="live-prikk live-prikk-lite"></span> Oppdateres automatisk</div>
   `;
 }
 
-function tegnResultat(data) {
-  const resultat = data.resultat ?? {};
+function byggResultatliste(resultat, spillerNavn, visNavn) {
   const sortert = [...(resultat.resultatPerSpiller ?? [])].sort((a, b) => (b.delta ?? 0) - (a.delta ?? 0));
 
   const raderHtml = sortert.map((r, i) => {
@@ -142,7 +158,7 @@ function tegnResultat(data) {
     return `
       <div style="display:flex;align-items:center;gap:12px;padding:12px 14px;${i < sortert.length - 1 ? 'border-bottom:1px solid var(--border)' : ''}">
         <div style="flex:1;min-width:0">
-          <div style="font-size:15px;font-weight:500">${escHtml(navnFor(r.spillerId, data.spillerNavn))}</div>
+          <div style="font-size:15px;font-weight:500">${escHtml(navnFor(r.spillerId, spillerNavn))}</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px">Bane ${r.startBane ?? '–'} → ${r.sluttBane ?? '–'}</div>
         </div>
         ${bevegelseBadge(r.startBane, r.sluttBane)}
@@ -151,13 +167,20 @@ function tegnResultat(data) {
     `;
   }).join('');
 
+  return `
+    ${visNavn ? `<div class="seksjon-etikett" style="margin-top:20px">${aktivitetNavn(resultat.konkurranse)}</div>` : ''}
+    <div class="kort" style="margin-top:14px">${raderHtml}</div>`;
+}
+
+function tegnResultat(data) {
+  const resultater = alleResultater(data);
   container.innerHTML = `
     <div class="live-header">
       <div class="live-klubb">${escHtml(klubbNavn)}</div>
-      <div class="live-tittel">${escHtml(IKON[resultat.konkurranse] ?? '🏓')} ${escHtml(KONKURRANSE_NAVN[resultat.konkurranse] ?? resultat.konkurranse ?? '')}</div>
+      <div class="live-tittel">${tittelFor(resultater)}</div>
       <div class="live-badge live-badge-ferdig">Resultat klart</div>
     </div>
-    <div class="kort" style="margin-top:14px">${raderHtml}</div>
+    ${resultater.map(r => byggResultatliste(r, data.spillerNavn, resultater.length > 1)).join('')}
     <div class="live-fotnote"><span class="live-prikk live-prikk-lite"></span> Oppdateres automatisk</div>
   `;
 }

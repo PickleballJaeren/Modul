@@ -1,12 +1,12 @@
 // ════════════════════════════════════════════════════════
 // registerFinish.js — Registrer sluttbane-skjermen
 //
-// Admin trykker spillerne i den rekkefølgen de faktisk endte. To og to
-// havner på hver bane (se oktState.beregnSluttbaner). Bevegelse vises
+// Admin trykker spillerne i den rekkefølgen de faktisk endte. Banene
+// fylles like fulle som ved start (se beregnSluttbaner() i state.js). Bevegelse vises
 // ved å sammenligne med spillerens startbane fra baneoppsettet.
 // ════════════════════════════════════════════════════════
 
-import { escHtml, naviger, visMelding } from './ui.js';
+import { escHtml, jsArg, naviger, visMelding } from './ui.js';
 import {
   hentOkt, plasserSpiller, angreSisteePlassering, erFerdigPlassert,
   beregnSluttbaner, nullstillOkt, hentRatingService,
@@ -14,6 +14,7 @@ import {
 } from './state.js';
 import { finnStartBane } from './domain-rating-courtAssignment.js';
 import { getErAdmin } from './admin.js';
+import { tomAlleCacher } from './cache-helpers.js';
 import { KONKURRANSE_NAVN } from './domain-constants.js';
 import { hentSpillerNavn } from './screens-registerPlayers.js';
 import { visOktResultat } from './screens-oktResultat.js';
@@ -76,7 +77,7 @@ function tegn() {
       // For ikke-admin (skrivebeskyttet visning) fjernes klikk-mulighet
       // og "+"-ikonet helt -- raden blir en ren, ikke-interaktiv rad.
       return erAdmin ? `
-        <div class="sl-spillervelger-rad" onclick="window.plasserSpillerNeste('${id}')">
+        <div class="sl-spillervelger-rad" onclick="window.plasserSpillerNeste(${jsArg(id)})">
           <span>${escHtml(hentSpillerNavn(id))}</span>
           <span style="color:var(--muted2);font-size:16px">+</span>
         </div>
@@ -161,8 +162,11 @@ async function utforFullforing() {
   container.innerHTML = '<div class="laster"><span class="laster-snurr"></span>Lagrer økt…</div>';
 
   try {
-    const resultat = await ratingService.beregnOktResultat(okt.konkurranse, okt.startBaner, sluttbaner);
-    await ratingService.fullforOkt(resultat, hentAktivKlubbId());
+    const beregnet = await ratingService.beregnOktResultat(okt.konkurranse, okt.startBaner, sluttbaner, okt.oktId);
+    // Bruk det som faktisk ble lagret: ved et nytt forsøk etter en feil kan
+    // økten allerede ligge i arkivet, og skal da ikke telles på nytt.
+    const resultat = await ratingService.fullforOkt(beregnet, hentAktivKlubbId());
+    tomAlleCacher(); // ratinglister og arkiv er nå utdaterte
     // Marker økten som fullført MED resultatet i skyen (i stedet for å
     // slette den) -- slik at andre som følger den ser resultatskjermen
     // også, se app.js sin haandterAktivOktEndring(). Fire-and-forget:
